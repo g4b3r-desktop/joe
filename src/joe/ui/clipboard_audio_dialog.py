@@ -29,6 +29,11 @@ from PySide6.QtWidgets import (
 
 from joe.audio_performance import AudioPerformance, format_duration, wav_duration_seconds
 from joe.project_archive import JOE_AUDIO_PROJECT_EXTENSION, save_joe_audio_project
+from joe.playback_preferences import (
+    PLAYBACK_RATE_OPTIONS,
+    load_playback_rate,
+    save_playback_rate,
+)
 from joe.transcript_sync import normalize_timed_segments
 
 
@@ -488,6 +493,7 @@ class ClipboardAudioDialog(QDialog):
         *,
         phrases: list[str] | None = None,
         recognition_enabled: bool = False,
+        settings: QSettings | None = None,
     ) -> None:
         super().__init__(parent)
         self.player = player
@@ -519,7 +525,11 @@ class ClipboardAudioDialog(QDialog):
         self._seeking = False
         self.is_closing = False
         self.failure_details = ""
-        self._settings = QSettings("g4b3r-desktop", "JoeAudioStudio")
+        self._settings = (
+            settings if settings is not None
+            else QSettings("g4b3r-desktop", "JoeAudioStudio")
+        )
+        self._playback_rate = load_playback_rate(self._settings)
         self.appearance = load_clipboard_dialog_appearance(self._settings)
 
         self.setWindowTitle("Joe — Áudio do atalho")
@@ -715,14 +725,12 @@ class ClipboardAudioDialog(QDialog):
         player_row.addWidget(self.time_label, 0)
 
         self.speed_combo = QComboBox()
-        for value, label in (
-            (0.75, "0,75×"),
-            (1.0, "1×"),
-            (1.25, "1,25×"),
-            (1.5, "1,5×"),
-        ):
+        for value in PLAYBACK_RATE_OPTIONS:
+            label = f"{value:g}".replace(".", ",") + "×"
             self.speed_combo.addItem(label, value)
-        self.speed_combo.setCurrentIndex(1)
+        self.speed_combo.setCurrentIndex(
+            self.speed_combo.findData(self._playback_rate)
+        )
         self.speed_combo.setToolTip(
             "O Qt Multimedia altera a taxa de reprodução, mas não garante preservação do tom. "
             "Velocidades diferentes podem mudar o tom da voz."
@@ -752,7 +760,7 @@ class ClipboardAudioDialog(QDialog):
         self.player.positionChanged.connect(self._on_position_changed)
         self.player.durationChanged.connect(self._on_duration_changed)
         self.player.playbackStateChanged.connect(self._update_play_button)
-        self.player.setPlaybackRate(1.0)
+        self.player.setPlaybackRate(self._playback_rate)
 
         self._shortcuts = []
         self._add_shortcut("Space", self._toggle_play_pause)
@@ -1374,7 +1382,9 @@ class ClipboardAudioDialog(QDialog):
 
     def _set_playback_rate(self, *_args) -> None:
         rate = float(self.speed_combo.currentData() or 1.0)
-        self.player.setPlaybackRate(rate)
+        self._playback_rate = save_playback_rate(
+            self._settings, self.player, rate
+        )
         if rate == 1.0:
             self.speed_combo.setToolTip("Velocidade normal de reprodução.")
         else:
@@ -1493,6 +1503,5 @@ class ClipboardAudioDialog(QDialog):
         ):
             self.player.stop()
             self.player.setSource(QUrl())
-        self.player.setPlaybackRate(1.0)
         self.closed.emit()
         super().closeEvent(event)

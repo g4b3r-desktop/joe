@@ -8,6 +8,8 @@ No Linux Mint/Xfce, o instalador registra `Ctrl+Shift+Espaço` como atalho nativ
 
 O Joe mantém o listener global `pynput` como alternativa quando o atalho nativo do Xfce não está instalado. O listener é monitorado; se encerrar, o status informa a falha e **Arquivo → Reativar atalho global** permite tentar novamente. Em Wayland, a captura global pelo `pynput` é limitada; o atalho nativo do desktop é preferível.
 
+As preferências de reprodução definidas em **Player avançado** são salvas automaticamente: velocidade, volume e parâmetros da ferramenta de redução de silêncios. A velocidade e o volume são globais e valem para o reprodutor compartilhado em geração, histórico, biblioteca de vozes, transcrição sincronizada e janela de atalho. O atalho mantém a velocidade escolhida ao abrir e fechar, sem restaurar silenciosamente 1×. Essas preferências alteram a reprodução, não reprocessam nem modificam os WAVs gerados; marcações A–B continuam específicas do áudio atualmente selecionado.
+
 O instalador não substitui um comando existente em `Ctrl+Shift+Espaço`. Para registrar novamente o atalho após atualizar, execute `bash scripts/install-desktop.sh`. Para remover somente o atalho criado pelo Joe, use `bash scripts/install-desktop.sh --uninstall`; comandos que não pertencem ao Joe são preservados.
 
 ## Modelos

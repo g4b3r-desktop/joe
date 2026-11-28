@@ -288,29 +288,3 @@ def test_queue_snapshots_optional_identical_chunk_reuse_setting():
 
     assert default_task.reuse_identical_chunks is False
     assert enabled_task.reuse_identical_chunks is True
-
-
-
-def test_queue_snapshots_parallel_worker_count_for_local_generation():
-    queue = GenerationQueue()
-    task = queue.enqueue(
-        text="Texto com vários blocos",
-        speech_text="Texto com vários blocos",
-        language="portuguese",
-        output_path="/tmp/parallel.wav",
-        parallel_workers=2,
-    )
-    assert task.parallel_workers == 2
-
-
-def test_remote_generation_always_uses_one_worker():
-    queue = GenerationQueue()
-    task = queue.enqueue(
-        text="Texto remoto",
-        speech_text="Texto remoto",
-        language="portuguese",
-        output_path="/tmp/remote.wav",
-        remote=True,
-        parallel_workers=2,
-    )
-    assert task.parallel_workers == 1

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
@@ -14,6 +14,16 @@ from PySide6.QtWidgets import (
 from joe.audio_editing import (
     export_trimmed_audio, export_without_silence, find_silence_regions,
     load_audio, waveform_peaks,
+)
+from joe.playback_preferences import (
+    PLAYBACK_RATE_OPTIONS,
+    load_playback_rate,
+    load_playback_volume,
+    load_silence_options,
+    normalize_playback_rate,
+    save_playback_rate,
+    save_playback_volume,
+    save_silence_options,
 )
 
 
@@ -108,9 +118,16 @@ class AdvancedAudioPlayer(QWidget):
     status_message = Signal(str)
 
     def __init__(self, player: QMediaPlayer, audio_output: QAudioOutput,
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, *, settings: QSettings | None = None) -> None:
         super().__init__(parent)
         self.player, self.audio_output = player, audio_output
+        self._settings = (
+            settings if settings is not None
+            else QSettings("g4b3r-desktop", "JoeAudioStudio")
+        )
+        self._silence_defaults = load_silence_options(self._settings)
+        self.player.setPlaybackRate(load_playback_rate(self._settings))
+        self.audio_output.setVolume(load_playback_volume(self._settings))
         self.current_path: Path | None = None
         self.duration_ms = 0
         self.start_marker_ms: int | None = None
@@ -127,6 +144,9 @@ class AdvancedAudioPlayer(QWidget):
         self.player.durationChanged.connect(self._duration_changed)
         self.player.positionChanged.connect(self._position_changed)
         self.player.playbackStateChanged.connect(self._playback_state_changed)
+        playback_rate_signal = getattr(self.player, "playbackRateChanged", None)
+        if playback_rate_signal is not None:
+            playback_rate_signal.connect(self._playback_rate_changed)
         self.audio_output.volumeChanged.connect(self._volume_changed)
         self._source_changed(self.player.source())
         self._volume_changed(self.audio_output.volume())
@@ -201,20 +221,22 @@ class AdvancedAudioPlayer(QWidget):
         transport.addSpacing(12)
         transport.addWidget(QLabel("Velocidade"))
         self.speed_combo = QComboBox()
-        for rate in (0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0):
+        for rate in PLAYBACK_RATE_OPTIONS:
             self.speed_combo.addItem(f"{rate:g}×", rate)
-        self.speed_combo.setCurrentIndex(self.speed_combo.findData(1.0))
-        self.speed_combo.currentIndexChanged.connect(
-            lambda: self.player.setPlaybackRate(float(self.speed_combo.currentData()))
+        self.speed_combo.setCurrentIndex(
+            self.speed_combo.findData(load_playback_rate(self._settings))
         )
+        self.speed_combo.currentIndexChanged.connect(self._set_playback_rate)
         transport.addWidget(self.speed_combo)
         transport.addSpacing(12)
         transport.addWidget(QLabel("Volume"))
         self.volume_slider = QSlider(Qt.Orientation.Horizontal)
         self.volume_slider.setRange(0, 100)
         self.volume_slider.setFixedWidth(120)
-        self.volume_slider.valueChanged.connect(
-            lambda value: self.audio_output.setVolume(value / 100.0))
+        self.volume_slider.setValue(
+            int(round(load_playback_volume(self._settings) * 100))
+        )
+        self.volume_slider.valueChanged.connect(self._set_volume)
         transport.addWidget(self.volume_slider)
         self.volume_label = QLabel("100%")
         self.volume_label.setMinimumWidth(42)
@@ -244,7 +266,7 @@ class AdvancedAudioPlayer(QWidget):
         self.threshold_spin = QDoubleSpinBox()
         self.threshold_spin.setRange(-80, -10)
         self.threshold_spin.setDecimals(0)
-        self.threshold_spin.setValue(-40)
+        self.threshold_spin.setValue(self._silence_defaults["threshold_db"])
         self.threshold_spin.setSuffix(" dB")
         silence.addWidget(self.threshold_spin)
         silence.addWidget(QLabel("a partir de"))
@@ -252,7 +274,9 @@ class AdvancedAudioPlayer(QWidget):
         self.minimum_silence_spin.setRange(0.1, 30)
         self.minimum_silence_spin.setDecimals(1)
         self.minimum_silence_spin.setSingleStep(0.1)
-        self.minimum_silence_spin.setValue(0.5)
+        self.minimum_silence_spin.setValue(
+            self._silence_defaults["minimum_silence_seconds"]
+        )
         self.minimum_silence_spin.setSuffix(" s")
         silence.addWidget(self.minimum_silence_spin)
         silence.addWidget(QLabel("Manter"))
@@ -260,9 +284,17 @@ class AdvancedAudioPlayer(QWidget):
         self.keep_silence_spin.setRange(0, 1)
         self.keep_silence_spin.setDecimals(2)
         self.keep_silence_spin.setSingleStep(0.05)
-        self.keep_silence_spin.setValue(0.15)
+        self.keep_silence_spin.setValue(
+            self._silence_defaults["keep_silence_seconds"]
+        )
         self.keep_silence_spin.setSuffix(" s")
         silence.addWidget(self.keep_silence_spin)
+        for spin in (
+            self.threshold_spin,
+            self.minimum_silence_spin,
+            self.keep_silence_spin,
+        ):
+            spin.valueChanged.connect(self._persist_silence_options)
         self.detect_silence_button = QPushButton("Detectar silêncios")
         self.remove_silence_button = QPushButton("Remover silêncios e salvar…")
         self.detect_silence_button.clicked.connect(self._detect_silences)
@@ -433,6 +465,24 @@ class AdvancedAudioPlayer(QWidget):
             else "Continuar" if state == QMediaPlayer.PlaybackState.PausedState
             else "Reproduzir"
         )
+
+    def _set_playback_rate(self, *_args) -> None:
+        value = self.speed_combo.currentData()
+        if value is not None:
+            save_playback_rate(self._settings, self.player, value)
+
+    def _playback_rate_changed(self, rate: float) -> None:
+        index = self.speed_combo.findData(normalize_playback_rate(rate))
+        if index >= 0 and index != self.speed_combo.currentIndex():
+            self.speed_combo.blockSignals(True)
+            self.speed_combo.setCurrentIndex(index)
+            self.speed_combo.blockSignals(False)
+
+    def _set_volume(self, value: int) -> None:
+        save_playback_volume(self._settings, self.audio_output, value / 100.0)
+
+    def _persist_silence_options(self, *_args) -> None:
+        save_silence_options(self._settings, self._silence_options())
 
     def _volume_changed(self, volume: float) -> None:
         value = min(100, max(0, int(round(volume * 100))))
