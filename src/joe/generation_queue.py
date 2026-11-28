@@ -19,6 +19,7 @@ class GenerationTask:
     cpu_threads: int = 2
     tts_quantization: bool = True
     use_cuda_rope_cache: bool = False
+    reuse_identical_chunks: bool = False
     tts_profile: str = "custom"
     sampler_decode_steps: int | None = None
     temperature: float | None = None
@@ -67,6 +68,7 @@ class GenerationQueue:
         cpu_threads: int = 2,
         tts_quantization: bool = True,
         use_cuda_rope_cache: bool = False,
+        reuse_identical_chunks: bool = False,
         tts_profile: str = "custom",
         sampler_decode_steps: int | None = None,
         temperature: float | None = None,
@@ -114,6 +116,7 @@ class GenerationQueue:
                 and not bool(tts_quantization)
                 and not remote
             ),
+            reuse_identical_chunks=bool(reuse_identical_chunks),
             tts_profile=str(tts_profile or "custom"),
             sampler_decode_steps=int(sampler_decode_steps) if sampler_decode_steps is not None else None,
             temperature=float(temperature) if temperature is not None else None,

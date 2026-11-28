@@ -268,3 +268,23 @@ def test_queue_rejects_invalid_advanced_tts_options(option, value):
             output_path="/tmp/advanced.wav",
             **{option: value},
         )
+
+
+
+def test_queue_snapshots_optional_identical_chunk_reuse_setting():
+    default_task = GenerationQueue().enqueue(
+        text="Padrão",
+        speech_text="Padrão",
+        language="portuguese",
+        output_path="/tmp/default.wav",
+    )
+    enabled_task = GenerationQueue().enqueue(
+        text="Cache",
+        speech_text="Cache",
+        language="portuguese",
+        output_path="/tmp/cache.wav",
+        reuse_identical_chunks=True,
+    )
+
+    assert default_task.reuse_identical_chunks is False
+    assert enabled_task.reuse_identical_chunks is True
