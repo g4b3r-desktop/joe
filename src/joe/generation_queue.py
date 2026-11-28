@@ -20,6 +20,7 @@ class GenerationTask:
     tts_quantization: bool = True
     use_cuda_rope_cache: bool = False
     reuse_identical_chunks: bool = False
+    parallel_workers: int = 1
     tts_profile: str = "custom"
     sampler_decode_steps: int | None = None
     temperature: float | None = None
@@ -69,6 +70,7 @@ class GenerationQueue:
         tts_quantization: bool = True,
         use_cuda_rope_cache: bool = False,
         reuse_identical_chunks: bool = False,
+        parallel_workers: int = 1,
         tts_profile: str = "custom",
         sampler_decode_steps: int | None = None,
         temperature: float | None = None,
@@ -91,6 +93,8 @@ class GenerationQueue:
             raise ValueError("Dispositivo TTS inválido. Escolha cpu ou cuda.")
         if int(cpu_threads) < 1:
             raise ValueError("A quantidade de threads da CPU precisa ser maior que zero.")
+        if int(parallel_workers) not in {1, 2}:
+            raise ValueError("A geração paralela aceita 1 ou 2 trabalhadores.")
         if sampler_decode_steps is not None and not 1 <= int(sampler_decode_steps) <= 16:
             raise ValueError("sampler_decode_steps deve ficar entre 1 e 16.")
         if temperature is not None and not 0.05 <= float(temperature) <= 2.0:
@@ -117,6 +121,7 @@ class GenerationQueue:
                 and not remote
             ),
             reuse_identical_chunks=bool(reuse_identical_chunks),
+            parallel_workers=(1 if remote else int(parallel_workers)),
             tts_profile=str(tts_profile or "custom"),
             sampler_decode_steps=int(sampler_decode_steps) if sampler_decode_steps is not None else None,
             temperature=float(temperature) if temperature is not None else None,

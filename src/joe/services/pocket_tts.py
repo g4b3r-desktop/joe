@@ -4,6 +4,7 @@ import gc
 import tempfile
 import time
 import threading
+from functools import wraps
 from pathlib import Path
 
 from joe.audio_performance import (
@@ -25,10 +26,20 @@ from joe.pocket_tts_models import (
 DEFAULT_VOICE = "hf://kyutai/tts-voices/alba-mackenna/casual.wav"
 
 
+def _serialize_generation(method):
+    """Prevent concurrent mutation of one service's cached model state."""
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._generation_lock:
+            return method(self, *args, **kwargs)
+    return wrapped
+
+
 class PocketTTSService:
     """Lazy, reusable adapter around Kyutai Pocket TTS."""
 
     def __init__(self) -> None:
+        self._generation_lock = threading.RLock()
         self._models: dict[
             tuple[str, str, bool, int | None, float | None, float | None], object
         ] = {}
@@ -210,6 +221,7 @@ class PocketTTSService:
         self._models[cache_key] = model
         return model
 
+    @_serialize_generation
     def generate(
         self,
         text: str,
@@ -307,6 +319,7 @@ class PocketTTSService:
         destination = Path(output_path).expanduser()
         return _write_wav_atomically(sf, samples, int(model.sample_rate), destination)
 
+    @_serialize_generation
     def export_voice_state(
         self,
         voice_audio_path: str | Path,
