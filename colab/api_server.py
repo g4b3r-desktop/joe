@@ -5,6 +5,7 @@ import hmac
 import hashlib
 import importlib.metadata
 import json
+import logging
 import math
 import os
 import re
@@ -59,6 +60,8 @@ if len(API_TOKEN) < 32:
 
 MAX_AUDIO_BYTES = 80 * 1024 * 1024
 MAX_TEXT_CHARS = 20_000
+logger = logging.getLogger(__name__)
+
 PARAKEET_MODEL_ID = "moondream/parakeet-redux"
 DEFAULT_VOICE = os.environ.get("JOE_TTS_DEFAULT_VOICE") or None
 USE_DRIVE_MODELS = os.environ.get("JOE_TTS_USE_DRIVE_MODELS") == "1"
@@ -128,6 +131,7 @@ _asr_context: Any = None
 _asr_model: Any = None
 _asr_processor: Any = None
 _asr_backend = "não carregado"
+_asr_note = ""
 _JOB_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="joe-inference")
 _JOB_LOCK = threading.Lock()
 _JOBS: dict[str, dict[str, Any]] = {}
@@ -549,17 +553,40 @@ def _generate_tts(
 
 
 def _get_asr_model() -> Any:
-    global _asr_context, _asr_model, _asr_processor, _asr_backend
+    global _asr_context, _asr_model, _asr_processor, _asr_backend, _asr_note
     if _asr_model is not None:
         return _asr_model
 
-    if torch.cuda.is_available():
-        _asr_context = md.photon(PARAKEET_MODEL_ID, device="cuda")
-        _asr_model = _asr_context.__enter__()
-        _asr_backend = f"Parakeet Redux / Photon CUDA ({torch.cuda.get_device_name(0)})"
-        return _asr_model
+    cuda_available = torch.cuda.is_available()
+    photon_devices = ["cuda", "cpu"] if cuda_available else ["cpu"]
+    photon_failures: list[str] = []
+    for photon_device in photon_devices:
+        context = None
+        try:
+            context = md.photon(PARAKEET_MODEL_ID, device=photon_device)
+            _asr_context = context
+            _asr_model = context.__enter__()
+            if photon_device == "cuda":
+                gpu_name = torch.cuda.get_device_name(0)
+                _asr_backend = f"Parakeet Redux / Photon CUDA ({gpu_name})"
+            else:
+                _asr_backend = "Parakeet Redux / Photon CPU"
+            _asr_note = "Photon fornece timestamps por segmento e por palavra."
+            return _asr_model
+        except Exception as exc:
+            photon_failures.append(
+                f"{photon_device.upper()}: {type(exc).__name__}: {exc}"
+            )
+            if context is not None:
+                try:
+                    context.__exit__(None, None, None)
+                except Exception:
+                    pass
+            _asr_context = None
+            _asr_model = None
 
-    # Compatibility fallback when this Colab runtime has no GPU.
+    # Last-resort fallback preserves text, but the Transformers reference path
+    # does not expose segment timestamps.
     from transformers import AutoModel, AutoProcessor
 
     _asr_processor = AutoProcessor.from_pretrained(
@@ -572,17 +599,48 @@ def _get_asr_model() -> Any:
         dtype=torch.float32,
     ).to("cpu").eval()
     _asr_backend = "Parakeet Redux / Transformers CPU"
+    failure_note = " | ".join(photon_failures)
+    if cuda_available:
+        _asr_note = (
+            "Photon não pôde ser inicializado em CUDA nem CPU; Transformers CPU "
+            "preserva o texto, mas não fornece timestamps de segmentos. "
+            f"Detalhes Photon: {failure_note}"
+        )
+    else:
+        _asr_note = (
+            "Este runtime Colab está sem GPU e o Photon CPU não pôde ser inicializado. "
+            "Transformers CPU preserva o texto, mas não calcula timestamps de segmentos. "
+            f"Detalhe Photon: {failure_note}"
+        )
     return _asr_model
 
 
 def _transcribe(audio_path: str, timestamps: str) -> dict[str, Any]:
     with _asr_lock:
         model = _get_asr_model()
-        if _asr_backend.startswith("Parakeet Redux / Photon"):
-            if timestamps in {"segment", "word"}:
-                result = model.transcribe(audio=audio_path, timestamps=timestamps)
-            else:
+        photon_backend = _asr_backend.startswith("Parakeet Redux / Photon")
+        timestamp_note = _asr_note
+        if photon_backend:
+            try:
+                result = (
+                    model.transcribe(audio=audio_path, timestamps=timestamps)
+                    if timestamps in {"segment", "word"}
+                    else model.transcribe(audio=audio_path)
+                )
+            except Exception as exc:
+                if timestamps not in {"segment", "word"}:
+                    raise
+                # A timestamp failure must not discard a transcript that Photon
+                # can still produce without its optional alignment output.
+                logger.exception("Colab Photon failed to return ASR timestamps")
                 result = model.transcribe(audio=audio_path)
+                timestamp_note = (
+                    timestamp_note
+                    + " O Photon falhou ao calcular timestamps; o texto foi "
+                    "recuperado sem sincronização. "
+                    f"Detalhe: {type(exc).__name__}: {exc}"
+                ).strip()
+                photon_backend = False
         else:
             import numpy as np
             import soundfile as audio_io
@@ -608,11 +666,22 @@ def _transcribe(audio_path: str, timestamps: str) -> dict[str, Any]:
         result = result[0] if result else ""
     if not isinstance(result, dict):
         result = {"text": str(result), "segments": []}
+    segments = result.get("segments", [])
+    if not isinstance(segments, list):
+        segments = []
+    if timestamps in {"segment", "word"} and not photon_backend and not timestamp_note:
+        timestamp_note = (
+            "O backend Transformers usado neste runtime não fornece timestamps "
+            "de segmentos; a transcrição textual foi preservada."
+        )
     return {
         "text": str(result.get("text", "")).strip(),
-        "segments": result.get("segments", []),
+        "segments": segments,
         "backend": _asr_backend,
         "device": "CUDA" if "CUDA" in _asr_backend else "CPU",
+        "timestamps_supported": bool(photon_backend),
+        "timestamps_requested": timestamps in {"segment", "word"},
+        "note": timestamp_note,
     }
 
 
