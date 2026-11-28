@@ -10,7 +10,6 @@ settings, or persistent audio-chunk cache.
 from __future__ import annotations
 
 import json
-import os
 import sys
 import tempfile
 import time
@@ -49,7 +48,6 @@ from joe.services.pocket_tts import PocketTTSService
 from joe.text_normalization import normalize_text_for_tts
 from joe.tts_profiles import build_generation_settings
 from joe.ui.clipboard_audio_dialog import (
-    DEFAULT_CLIPBOARD_DIALOG_APPEARANCE,
     _dialog_stylesheet,
     load_clipboard_dialog_appearance,
 )
@@ -497,7 +495,6 @@ class ChunkCacheBenchmarkWindow(QWidget):
             }
             QLabel#benchmarkElapsed {
                 color: #edf3fb;
-                font-size:  thirtypx;
                 font-size: 30px;
                 font-weight: 800;
             }
