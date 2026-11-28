@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import tempfile
 from pathlib import Path
 from typing import Any, Mapping
@@ -122,6 +123,17 @@ class AudioChunkCache:
         if not path.is_file() or path.stat().st_size <= 0:
             raise ValueError("O arquivo WAV do cache está vazio ou ausente.")
         try:
+            file_size = path.stat().st_size
+            with path.open("rb") as source:
+                header = source.read(12)
+            if len(header) < 12 or header[8:12] != b"WAVE":
+                raise ValueError("O arquivo WAV do cache tem um cabeçalho inválido.")
+            if header[:4] in {b"RIFF", b"RIFX"}:
+                byte_order = "<" if header[:4] == b"RIFF" else ">"
+                declared_size = struct.unpack(f"{byte_order}I", header[4:8])[0] + 8
+                if file_size < declared_size:
+                    raise ValueError("O arquivo WAV do cache está truncado.")
+
             import soundfile as sf
 
             with sf.SoundFile(str(path), mode="r") as audio_file:
