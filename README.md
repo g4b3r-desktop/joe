@@ -32,7 +32,7 @@ Enquanto **Google Colab (API remota)** estiver selecionado e a URL/token estiver
 
 Para continuar trabalhando sem depender da sessão remota, selecione **Neste computador (Local)** no modo de execução. O Joe já possui os serviços locais de Pocket TTS e Parakeet Redux; o processamento local não depende do Colab, embora exija os modelos instalados/cacheados no computador. A troca para o modo local é manual para evitar enviar silenciosamente tarefas para outro backend.
 
-O notebook usa Pocket TTS na CPU e Parakeet Redux via Photon CUDA quando a GPU do runtime está disponível. Sem GPU, usa a implementação de referência Transformers em CPU: a transcrição textual continua disponível, mas esse caminho não fornece timestamps de segmentos. Para sincronização e exportação SRT no Colab, é necessário um runtime com GPU/Photon.
+O notebook usa Pocket TTS na CPU e tenta Parakeet Redux via Photon CUDA quando a GPU do runtime está disponível. Sem GPU, também tenta Photon CPU (quando o processador oferece suporte); se nenhum caminho Photon funcionar, usa Transformers CPU. Nesse fallback a transcrição textual continua disponível, mas não há timestamps de segmentos. Para sincronização e exportação SRT, é necessário um runtime com Photon compatível (CUDA ou CPU com AVX-512 VNNI).
 
 ### Endpoints
 
