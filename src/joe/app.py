@@ -3463,6 +3463,11 @@ class JoeWindow(QMainWindow):
         self.asr_device = QComboBox()
         self.asr_device.addItem("CPU (preserva a VRAM)", "cpu")
         self.asr_device.addItem("NVIDIA GPU (CUDA)", "cuda")
+        self.asr_device.setToolTip(
+            "Para obter tempos dos segmentos neste computador, selecione NVIDIA GPU (CUDA): "
+            "o Photon oferece timestamps na GPU. Em CPUs x86 sem AVX-512 VNNI, o fallback "
+            "Transformers mantém o texto reconhecido, mas não calcula tempos."
+        )
         saved_device = str(self.app_settings.value("asr_device", "cpu"))
         device_index = self.asr_device.findData(saved_device)
         self.asr_device.setCurrentIndex(max(0, device_index))
