@@ -5701,6 +5701,7 @@ class JoeWindow(QMainWindow):
                 settings={
                     **generation_settings,
                     "effective_quantization": tts_quantization,
+                    **tts_generation_parameters,
                 },
             ),
             reuse_identical_chunks=self.tts_reuse_identical_chunks.isChecked(),

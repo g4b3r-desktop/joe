@@ -81,14 +81,21 @@ class AudioChunkCache:
             return False
         try:
             self._validate_wav(cached_path)
-            self._copy_atomically(cached_path, target)
-            os.utime(cached_path, None)
-            return True
         except (OSError, RuntimeError, ValueError):
             try:
                 cached_path.unlink(missing_ok=True)
             except OSError:
                 pass
+            return False
+        try:
+            self._copy_atomically(cached_path, target)
+            try:
+                os.utime(cached_path, None)
+            except OSError:
+                pass
+            return True
+        except OSError:
+            # A destination/write error must not destroy a valid cached entry.
             return False
 
     def store(self, key: str, source: str | Path) -> bool:
@@ -117,11 +124,30 @@ class AudioChunkCache:
         try:
             import soundfile as sf
 
-            info = sf.info(str(path))
+            with sf.SoundFile(str(path), mode="r") as audio_file:
+                expected_frames = len(audio_file)
+                if (
+                    expected_frames <= 0
+                    or audio_file.samplerate <= 0
+                    or audio_file.channels <= 0
+                ):
+                    raise ValueError("O arquivo WAV do cache não contém áudio válido.")
+                decoded_frames = 0
+                while True:
+                    block = audio_file.read(
+                        65_536,
+                        dtype="float32",
+                        always_2d=True,
+                    )
+                    if block.size == 0:
+                        break
+                    decoded_frames += len(block)
+                if decoded_frames != expected_frames:
+                    raise ValueError("O arquivo WAV do cache está truncado.")
         except Exception as exc:  # noqa: BLE001
-            raise ValueError("O arquivo WAV do cache não pôde ser lido.") from exc
-        if info.frames <= 0 or info.samplerate <= 0 or info.channels <= 0:
-            raise ValueError("O arquivo WAV do cache não contém áudio válido.")
+            if isinstance(exc, ValueError) and "cache" in str(exc):
+                raise
+            raise ValueError("O arquivo WAV do cache não pôde ser decodificado integralmente.") from exc
 
     @staticmethod
     def _copy_atomically(source: Path, destination: Path) -> None:

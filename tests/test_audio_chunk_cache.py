@@ -30,7 +30,8 @@ def test_cache_reuses_previous_wav_for_same_text_and_context(tmp_path):
     assert first_key == second_key
     assert cache.get(first_key, reused) is False
     assert cache.store(first_key, generated) is True
-    assert cache.get(second_key, reused) is True
+    # A fresh cache instance sees the same on-disk entry across workers/sessions.
+    assert AudioChunkCache(tmp_path / "cache").get(second_key, reused) is True
     assert reused.read_bytes() == generated.read_bytes()
 
 
@@ -123,3 +124,20 @@ def test_cache_evicts_oldest_entries_to_stay_within_size_limit(tmp_path):
 
     assert not first_entry.exists()
     assert (cache_directory / f"{key_b}.wav").exists()
+
+
+
+def test_truncated_wav_is_rejected_even_when_its_header_is_present(tmp_path):
+    cache = AudioChunkCache(tmp_path / "cache")
+    source = tmp_path / "valid.wav"
+    _write_wav(source)
+    key = cache.key_for("texto", {})
+    assert cache.store(key, source)
+
+    cached = tmp_path / "cache" / f"{key}.wav"
+    cached.write_bytes(cached.read_bytes()[:-128])
+    destination = tmp_path / "destination.wav"
+
+    assert cache.get(key, destination) is False
+    assert not cached.exists()
+    assert not destination.exists()
