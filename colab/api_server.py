@@ -557,21 +557,25 @@ def _get_asr_model() -> Any:
     if _asr_model is not None:
         return _asr_model
 
-    if torch.cuda.is_available():
+    cuda_available = torch.cuda.is_available()
+    photon_devices = ["cuda", "cpu"] if cuda_available else ["cpu"]
+    photon_failures: list[str] = []
+    for photon_device in photon_devices:
         context = None
         try:
-            context = md.photon(PARAKEET_MODEL_ID, device="cuda")
+            context = md.photon(PARAKEET_MODEL_ID, device=photon_device)
             _asr_context = context
             _asr_model = context.__enter__()
-            _asr_backend = (
-                f"Parakeet Redux / Photon CUDA ({torch.cuda.get_device_name(0)})"
-            )
+            if photon_device == "cuda":
+                gpu_name = torch.cuda.get_device_name(0)
+                _asr_backend = f"Parakeet Redux / Photon CUDA ({gpu_name})"
+            else:
+                _asr_backend = "Parakeet Redux / Photon CPU"
             _asr_note = "Photon fornece timestamps por segmento e por palavra."
             return _asr_model
         except Exception as exc:
-            _asr_note = (
-                "Photon CUDA não pôde ser inicializado; usando Transformers CPU. "
-                f"Detalhe: {type(exc).__name__}: {exc}"
+            photon_failures.append(
+                f"{photon_device.upper()}: {type(exc).__name__}: {exc}"
             )
             if context is not None:
                 try:
@@ -581,7 +585,7 @@ def _get_asr_model() -> Any:
             _asr_context = None
             _asr_model = None
 
-    # CPU fallback preserves the transcript but the Transformers reference path
+    # Last-resort fallback preserves text, but the Transformers reference path
     # does not expose segment timestamps.
     from transformers import AutoModel, AutoProcessor
 
@@ -595,17 +599,19 @@ def _get_asr_model() -> Any:
         dtype=torch.float32,
     ).to("cpu").eval()
     _asr_backend = "Parakeet Redux / Transformers CPU"
-    if not torch.cuda.is_available():
+    failure_note = " | ".join(photon_failures)
+    if cuda_available:
         _asr_note = (
-            "Este runtime Colab está sem GPU. Transformers CPU mantém a transcrição "
-            "textual, mas não calcula timestamps de segmentos. Use um runtime com GPU "
-            "ou a transcrição local via Photon CUDA para sincronização."
+            "Photon não pôde ser inicializado em CUDA nem CPU; Transformers CPU "
+            "preserva o texto, mas não fornece timestamps de segmentos. "
+            f"Detalhes Photon: {failure_note}"
         )
     else:
         _asr_note = (
-            _asr_note
-            + " O fallback Transformers CPU não fornece timestamps de segmentos."
-        ).strip()
+            "Este runtime Colab está sem GPU e o Photon CPU não pôde ser inicializado. "
+            "Transformers CPU preserva o texto, mas não calcula timestamps de segmentos. "
+            f"Detalhe Photon: {failure_note}"
+        )
     return _asr_model
 
 
