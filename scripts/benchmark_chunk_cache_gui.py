@@ -27,6 +27,7 @@ from PySide6.QtCore import QObject, QRunnable, QSettings, QStandardPaths, Qt, QT
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -465,7 +466,7 @@ class BenchmarkPanel(QFrame):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.audio_path)))
 
 
-class ChunkCacheBenchmarkWindow(QWidget):
+class ChunkCacheBenchmarkWindow(QDialog):
     def __init__(self) -> None:
         super().__init__()
         self.settings = QSettings("g4b3r-desktop", "JoeAudioStudio")
