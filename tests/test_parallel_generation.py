@@ -79,3 +79,15 @@ def test_parallel_chunks_propagate_non_memory_errors(tmp_path):
 
     with pytest.raises(RuntimeError, match="erro do decoder"):
         run_parallel_chunks(jobs, [primary, secondary], is_cancelled=lambda: False)
+
+
+
+def test_memory_exhaustion_detection_includes_builtin_and_cpu_allocator_errors():
+    from joe.parallel_generation import is_memory_exhaustion_error
+
+    assert is_memory_exhaustion_error(MemoryError())
+    assert is_memory_exhaustion_error(
+        RuntimeError("DefaultCPUAllocator: can't allocate memory")
+    )
+    assert is_memory_exhaustion_error(RuntimeError("CUDA out of memory"))
+    assert not is_memory_exhaustion_error(RuntimeError("unexpected decoder failure"))

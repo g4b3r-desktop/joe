@@ -259,6 +259,10 @@ class ClipboardChunkWorker(QRunnable):
                     self.signals.cancelled.emit()
                     return
 
+            if self.cancel_event.is_set():
+                self.signals.cancelled.emit()
+                return
+
             self.signals.progress.emit("Unindo os trechos em um único WAV…")
             merged = merge_wav_files(generated, self.final_path)
             performance = AudioPerformance(
@@ -735,6 +739,10 @@ class TTSGenerationWorker(QRunnable):
                         self.signals.cancelled.emit(self.task.task_id)
                         return
 
+
+                if self.cancel_event.is_set():
+                    self.signals.cancelled.emit(self.task.task_id)
+                    return
 
                 self.signals.progress.emit(self.task.task_id, "Unindo os trechos em WAV…")
                 merged_path = temporary_root / "complete.wav"

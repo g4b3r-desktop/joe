@@ -23,9 +23,11 @@ def is_memory_exhaustion_error(error: BaseException) -> bool:
         name = type(current).__name__.lower()
         message = str(current).lower()
         if (
-            "outofmemory" in name
+            isinstance(current, MemoryError)
+            or "outofmemory" in name
             or "out of memory" in message
             or "cannot allocate memory" in message
+            or "can't allocate memory" in message
             or "not enough memory" in message
             or "std::bad_alloc" in message
         ):
