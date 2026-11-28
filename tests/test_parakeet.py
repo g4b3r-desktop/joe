@@ -92,7 +92,10 @@ def test_photon_timestamp_error_preserves_transcript_without_fake_segments(tmp_p
     assert result["segments"] == []
     assert result["timestamps_supported"] is False
     assert "falhou ao calcular os tempos" in result["note"]
-    assert speech.transcribe.call_args_list[0].kwargs == {"timestamps": "segment"}
+    assert speech.transcribe.call_args_list[0].kwargs == {
+        "audio": str(audio),
+        "timestamps": "segment",
+    }
     assert speech.transcribe.call_args_list[1].kwargs == {}
 
 
