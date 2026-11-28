@@ -68,6 +68,7 @@ from PySide6.QtWidgets import (
 from joe.audio_chunk_cache import AudioChunkCache, build_audio_chunk_cache_context
 from joe.audio_chunks import merge_wav_files, split_text_into_chunks, split_text_into_phrases
 from joe.parallel_generation import ParallelChunkJob, run_parallel_chunks
+from joe.shortcut_text import prepare_shortcut_phrases
 from joe.audio_history import AudioHistoryStore
 from joe.project_archive import JOE_AUDIO_PROJECT_EXTENSION, load_joe_audio_project
 from joe.generation_queue import GenerationQueue, GenerationTask
@@ -5753,7 +5754,6 @@ class JoeWindow(QMainWindow):
         language = str(self.tts_language.currentData())
         model_variant = str(self.tts_model_variant.currentData() or language)
         try:
-            speech_text = self._prepared_speech_text(copied_text, language)
             remote = (
                 self._colab_client()
                 if self.processing_mode.currentData() == "colab"
@@ -5766,11 +5766,21 @@ class JoeWindow(QMainWindow):
             recognition_enabled = bool(
                 self.clipboard_recognize_generated_audio.isChecked()
             )
-            chunks = (
-                split_text_into_phrases(speech_text, max_chars=chunk_size)
-                if interactive_phrases
-                else split_text_into_chunks(speech_text, max_chars=chunk_size)
-            )
+            if interactive_phrases:
+                display_phrases, chunks = prepare_shortcut_phrases(
+                    copied_text,
+                    max_chars=chunk_size,
+                    language=language,
+                    prepare_for_speech=lambda phrase: self._prepared_speech_text(
+                        phrase, language
+                    ),
+                )
+            else:
+                speech_text = self._prepared_speech_text(copied_text, language)
+                display_phrases = []
+                chunks = split_text_into_chunks(
+                    speech_text, max_chars=chunk_size
+                )
             if not chunks:
                 raise ValueError("Não há texto para converter em áudio.")
         except Exception as exc:  # noqa: BLE001
@@ -5909,7 +5919,7 @@ class JoeWindow(QMainWindow):
             self.player,
             self.tts_output_directory.text().strip(),
             self,
-            phrases=chunks if interactive_phrases else [],
+            phrases=display_phrases if interactive_phrases else [],
             recognition_enabled=recognition_enabled,
             settings=self.app_settings,
         )
