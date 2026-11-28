@@ -122,3 +122,43 @@ Fazer cada combinação em um processo novo, para que as configurações de thre
 Começar com uma mudança experimental e reversível: **CUDA com 1 thread intra-op**, mantendo 2 workers como segundo cenário opcional. Não alterar o padrão de CPU nem desativar o paralelismo até comparar a matriz de testes. Em seguida, medir a CPU do processo por thread e o uso de GPU. Só depois vale investir em redesenhar o loop EOS ou tentar CUDA Graphs/torch.compile.
 
 Esta branch contém pesquisa e plano de avaliação; ainda não modifica o comportamento de geração. A `main` permanece intacta.
+
+
+## Benchmark reproduzível adicionado à branch
+
+O script `scripts/benchmark_cuda_cpu_usage.py` mede as quatro combinações padrão de forma isolada, cada uma em um processo Python novo:
+
+| Cenário | Threads intra-op | Workers |
+|---|---:|---:|
+| A | 1 | 1 |
+| B | 2 | 1 |
+| C | 1 | 2 |
+| D | 2 | 2 |
+
+Exemplo de execução:
+
+```bash
+python scripts/benchmark_cuda_cpu_usage.py \
+  --input "/caminho/para/um-texto-longo.txt" \
+  --language portuguese \
+  --model-variant portuguese_24l \
+  --runs 3 \
+  --warmups 1
+```
+
+Use um texto que resulte em pelo menos dois blocos depois da divisão (idealmente um texto que produza 60–120 segundos de áudio). O benchmark mantém a mesma divisão de texto em todas as combinações. Carregamento do modelo e aquecimentos ficam fora da medição; o tempo medido inclui geração dos blocos e junção dos WAVs.
+
+O script define `OMP_NUM_THREADS` e `MKL_NUM_THREADS` no processo filho e configura `torch.set_num_threads()` antes de carregar o Pocket TTS. Os workers usam instâncias independentes, tal como a geração paralela do Joe. Se a segunda instância não couber na VRAM/RAM, o cenário é marcado como falha — não como ganho de performance.
+
+Métricas recolhidas:
+- CPU média, P95 e pico do processo Joe (percentual por núcleo; pode passar de 100%).
+- CPU média e pico do sistema inteiro.
+- Pico de RAM residente do processo.
+- Utilização média/pico da GPU e pico de VRAM via `nvidia-smi`.
+- Tempo, duração WAV e velocidade mediana em × tempo real para cada repetição.
+
+Os relatórios `relatorio.md` e `resultados.json` são gravados em `reports/cuda-cpu-usage-...`. O texto de entrada não é copiado para a pasta de resultados. O benchmark não muda as preferências salvas do Joe nem ativa qualquer otimização automaticamente.
+
+Para repetir exatamente uma configuração CUDA especial já usada no aplicativo, passe `--quantize-cuda` ou `--cuda-rope-cache` somente quando a opção correspondente estiver ativa na sua instalação. Os padrões do benchmark são CUDA FP32 sem cache RoPE, sem quantização INT8 e com os parâmetros padrão do Pocket TTS.
+
+**Limitação conhecida:** as amostras de CPU são coletadas a cada 0,5 s e as da GPU a cada 1 s. Gerações muito curtas podem produzir poucas amostras. Para o diagnóstico mais confiável, use várias repetições e texto longo. A branch ainda não foi executada no i5-2400/RTX 3060; os valores reais precisam vir do computador de destino.
