@@ -5,6 +5,7 @@ import hmac
 import hashlib
 import importlib.metadata
 import json
+import logging
 import math
 import os
 import re
@@ -59,6 +60,8 @@ if len(API_TOKEN) < 32:
 
 MAX_AUDIO_BYTES = 80 * 1024 * 1024
 MAX_TEXT_CHARS = 20_000
+logger = logging.getLogger(__name__)
+
 PARAKEET_MODEL_ID = "moondream/parakeet-redux"
 DEFAULT_VOICE = os.environ.get("JOE_TTS_DEFAULT_VOICE") or None
 USE_DRIVE_MODELS = os.environ.get("JOE_TTS_USE_DRIVE_MODELS") == "1"
