@@ -13,6 +13,22 @@ _PORTUGUESE_TITLE_ABBREVIATION = re.compile(
 _PROTECTED_DOT = "\uE100"
 
 
+def _source_words(sentence: str) -> list[str]:
+    """Keep the Brazilian currency marker attached to its amount when chunking."""
+    words = sentence.split()
+    units: list[str] = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word.casefold() == "r$" and index + 1 < len(words):
+            units.append(f"{word} {words[index + 1]}")
+            index += 2
+        else:
+            units.append(word)
+            index += 1
+    return units
+
+
 def prepare_shortcut_phrases(
     source_text: str,
     *,
@@ -59,7 +75,7 @@ def prepare_shortcut_phrases(
             speech_phrases.append(prepare_for_speech(display_text))
 
     for sentence in source_sentences:
-        words = sentence.replace(_PROTECTED_DOT, ".").split()
+        words = _source_words(sentence.replace(_PROTECTED_DOT, "."))
         current: list[str] = []
         for word in words:
             candidate = " ".join((*current, word))
