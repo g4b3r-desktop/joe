@@ -52,29 +52,59 @@ class ParakeetReduxService:
     def backend_note(self) -> str:
         return self._backend_note
 
-    def _load_photon(self) -> bool:
-        if not photon_cpu_supported():
-            return False
-        try:
-            import moondream as md
-
-            device = (
+    def _load_photon(self, device_preference: str = "cpu") -> bool:
+        """Load Photon on a supported CPU or explicitly selected CUDA GPU."""
+        if device_preference == "cuda":
+            try:
+                import torch
+            except ImportError:
+                self._backend_note = "PyTorch não está disponível para verificar a CUDA."
+                return False
+            if not torch.cuda.is_available():
+                self._backend_note = (
+                    "CUDA foi solicitada, mas torch.cuda.is_available() é falso."
+                )
+                return False
+            photon_device = "cuda"
+        else:
+            if not photon_cpu_supported():
+                return False
+            photon_device = (
                 "mps"
                 if sys.platform == "darwin" and platform.machine().lower() == "arm64"
                 else "cpu"
             )
-            context = md.photon(MODEL_ID, device=device)
-            speech = context.__enter__()
+
+        context = None
+        try:
+            import moondream as md
+
+            context = md.photon(MODEL_ID, device=photon_device)
             self._photon_context = context
-            self._speech = speech
-            self._backend = "Photon"
-            self._backend_note = "Backend otimizado Photon"
+            self._speech = context.__enter__()
+            if photon_device == "cuda":
+                try:
+                    import torch
+
+                    gpu_name = torch.cuda.get_device_name(0)
+                except Exception:  # noqa: BLE001
+                    gpu_name = "NVIDIA GPU"
+                self._backend = f"Photon CUDA ({gpu_name})"
+            else:
+                self._backend = "Photon"
+            self._backend_note = (
+                "Photon fornece timestamps por segmento e por palavra."
+            )
+            self._device = photon_device
             return True
         except Exception as exc:  # noqa: BLE001
-            self._backend_note = f"Photon indisponível; usando Transformers ({exc})"
-            if self._photon_context is not None:
+            self._backend_note = (
+                f"Photon {photon_device.upper()} indisponível; usando Transformers "
+                f"como alternativa ({type(exc).__name__}: {exc})."
+            )
+            if context is not None:
                 try:
-                    self._photon_context.__exit__(None, None, None)
+                    context.__exit__(None, None, None)
                 except Exception as cleanup_error:  # noqa: BLE001
                     logger.warning(
                         "Falha ao fechar Photon após erro de carregamento: %s",
@@ -165,9 +195,9 @@ class ParakeetReduxService:
                 "Pacote Moondream ausente. Execute bash scripts/install-linux.sh."
             ) from exc
 
-        # CPU mode can use Photon on supported CPUs. CUDA mode uses the
-        # documented Transformers reference path on the NVIDIA GPU.
-        if device_preference == "cpu" and self._load_photon():
+        # Photon supports CUDA too. Prefer it on either selected device because
+        # the Transformers reference path does not expose segment timestamps.
+        if self._load_photon(device_preference=device_preference):
             self._loaded_preference = device_preference
             return
         self._load_transformers(prefer_cuda=(device_preference == "cuda"))
@@ -206,16 +236,37 @@ class ParakeetReduxService:
 
         self._ensure_loaded(device_preference)
 
-        if self._backend == "Photon":
+        if self._backend and self._backend.startswith("Photon"):
+            timestamp_note = ""
             options: dict[str, Any] = {}
             if timestamps:
                 options["timestamps"] = "segment"
-            result = self._speech.transcribe(audio=str(source), **options)
+            try:
+                result = self._speech.transcribe(audio=str(source), **options)
+            except Exception as exc:  # noqa: BLE001
+                if not timestamps:
+                    raise
+                # Preserve the good transcript if the optional timestamp path
+                # fails in the installed Photon/runtime combination.
+                logger.exception("Photon failed to return segment timestamps")
+                result = self._speech.transcribe(audio=str(source))
+                timestamp_note = (
+                    " O Photon falhou ao calcular os tempos dos segmentos; "
+                    "o texto foi recuperado sem sincronização. "
+                    f"Detalhe: {type(exc).__name__}: {exc}"
+                )
+            if not isinstance(result, dict):
+                raise RuntimeError("Photon retornou um formato de transcrição inválido.")
+            segments = result.get("segments", [])
+            if not isinstance(segments, list):
+                segments = []
             return {
                 "text": str(result.get("text", "")).strip(),
-                "segments": result.get("segments", []),
+                "segments": segments,
                 "backend": self.backend_name,
-                "note": self.backend_note,
+                "note": f"{self.backend_note}{timestamp_note}".strip(),
+                "timestamps_supported": not bool(timestamp_note),
+                "timestamps_requested": bool(timestamps),
             }
 
         waveform = self._read_audio_16khz(source)
@@ -224,11 +275,20 @@ class ParakeetReduxService:
             result = result[0] if result else ""
         if isinstance(result, dict):
             result = result.get("text", "")
+        timestamp_note = (
+            " Este backend Transformers transcreve o texto, mas não fornece "
+            "timestamps de segmentos. Selecione NVIDIA GPU (CUDA) para tentar "
+            "o Photon, que oferece tempos de segmento."
+            if timestamps
+            else ""
+        )
         return {
             "text": str(result).strip(),
             "segments": [],
             "backend": self.backend_name,
-            "note": self.backend_note,
+            "note": f"{self.backend_note}{timestamp_note}".strip(),
+            "timestamps_supported": False,
+            "timestamps_requested": bool(timestamps),
         }
 
     def close(self) -> None:

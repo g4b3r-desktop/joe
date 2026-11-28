@@ -3582,6 +3582,11 @@ class JoeWindow(QMainWindow):
         self.asr_device = QComboBox()
         self.asr_device.addItem("CPU (preserva a VRAM)", "cpu")
         self.asr_device.addItem("NVIDIA GPU (CUDA)", "cuda")
+        self.asr_device.setToolTip(
+            "Para obter tempos dos segmentos neste computador, selecione NVIDIA GPU (CUDA): "
+            "o Photon oferece timestamps na GPU. Em CPUs x86 sem AVX-512 VNNI, o fallback "
+            "Transformers mantém o texto reconhecido, mas não calcula tempos."
+        )
         saved_device = str(self.app_settings.value("asr_device", "cpu"))
         device_index = self.asr_device.findData(saved_device)
         self.asr_device.setCurrentIndex(max(0, device_index))
@@ -6134,8 +6139,9 @@ class JoeWindow(QMainWindow):
 
     def _transcription_finished(self, result: object) -> None:
         data = result if isinstance(result, dict) else {}
+        raw_segments = data.get("segments", [])
         self.transcript_segments = normalize_timed_segments(
-            list(data.get("segments", []))
+            raw_segments if isinstance(raw_segments, list) else []
         )
         self.transcript_sync_list.clear()
         for index, segment in enumerate(self.transcript_segments, start=1):
@@ -6169,11 +6175,21 @@ class JoeWindow(QMainWindow):
             visible_text = str(data.get("text", ""))
         self.transcript.setPlainText(visible_text)
         self.transcription_backend = str(data.get("backend", "Parakeet Redux"))
-        note = str(data.get("note", ""))
+        note = str(data.get("note", "")).strip()
         if data.get("device"):
             note = (note + f" Dispositivo: {data.get('device')}.").strip()
         if self.timestamps_check.isChecked() and not self.transcript_segments:
-            note += " Os tempos de segmento não foram retornados por este backend."
+            if data.get("timestamps_supported") is False:
+                note = (
+                    note
+                    or "O backend atual transcreve o texto, mas não fornece tempos "
+                    "de segmentos. Selecione NVIDIA GPU (CUDA) para tentar o Photon."
+                )
+            elif not note:
+                note = (
+                    "O backend não retornou segmentos com tempos válidos; "
+                    "a transcrição textual foi preservada."
+                )
         self.save_srt_button.setEnabled(bool(self.transcript_segments))
         self.asr_info.setText(f"{self.transcription_backend} — {note}".strip(" —"))
 
