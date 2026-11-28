@@ -5,8 +5,8 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtCore import QObject, QSettings, Signal
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import QApplication
 
 from joe.playback_preferences import (
@@ -29,6 +29,21 @@ def _qapp():
     return _APP
 
 
+class _FakeAudioOutput(QObject):
+    volumeChanged = Signal(float)
+
+    def __init__(self):
+        super().__init__()
+        self._volume = 1.0
+
+    def setVolume(self, value: float) -> None:  # noqa: N802
+        self._volume = float(value)
+        self.volumeChanged.emit(self._volume)
+
+    def volume(self) -> float:
+        return self._volume
+
+
 def _settings(path):
     settings = QSettings(str(path), QSettings.Format.IniFormat)
     settings.clear()
@@ -46,8 +61,7 @@ def test_advanced_player_persists_and_restores_global_playback_preferences(tmp_p
     settings.sync()
 
     player = QMediaPlayer()
-    output = QAudioOutput()
-    player.setAudioOutput(output)
+    output = _FakeAudioOutput()
     widget = AdvancedAudioPlayer(player, output, settings=settings)
 
     assert player.playbackRate() == pytest.approx(1.5)
@@ -76,8 +90,7 @@ def test_advanced_player_persists_and_restores_global_playback_preferences(tmp_p
     widget.close()
 
     restored_player = QMediaPlayer()
-    restored_output = QAudioOutput()
-    restored_player.setAudioOutput(restored_output)
+    restored_output = _FakeAudioOutput()
     restored = AdvancedAudioPlayer(
         restored_player, restored_output, settings=settings
     )
