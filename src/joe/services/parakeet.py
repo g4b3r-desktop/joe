@@ -265,7 +265,7 @@ class ParakeetReduxService:
                 "segments": segments,
                 "backend": self.backend_name,
                 "note": f"{self.backend_note}{timestamp_note}".strip(),
-                "timestamps_supported": True,
+                "timestamps_supported": not bool(timestamp_note),
                 "timestamps_requested": bool(timestamps),
             }
 
