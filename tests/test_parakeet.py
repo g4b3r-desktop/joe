@@ -118,3 +118,34 @@ def test_transformers_backend_explicitly_reports_missing_timestamps(tmp_path):
     assert result["segments"] == []
     assert result["timestamps_supported"] is False
     assert "não fornece timestamps de segmentos" in result["note"]
+
+
+
+def test_photon_transcription_returns_segment_times(tmp_path):
+    audio = tmp_path / "input.wav"
+    audio.write_bytes(b"test audio")
+    expected_segments = [
+        {"start": 0.35, "end": 1.8, "text": "Primeira frase."},
+        {"start": 2.0, "end": 3.25, "text": "Segunda frase."},
+    ]
+    speech = Mock()
+    speech.transcribe.return_value = {
+        "text": "Primeira frase. Segunda frase.",
+        "segments": expected_segments,
+    }
+
+    service = ParakeetReduxService()
+    service._ensure_loaded = Mock()
+    service._backend = "Photon CUDA (RTX 3060)"
+    service._backend_note = "Photon fornece timestamps."
+    service._speech = speech
+
+    result = service.transcribe(audio, timestamps=True, device_preference="cuda")
+
+    speech.transcribe.assert_called_once_with(
+        audio=str(audio),
+        timestamps="segment",
+    )
+    assert result["text"] == "Primeira frase. Segunda frase."
+    assert result["segments"] == expected_segments
+    assert result["timestamps_supported"] is True
