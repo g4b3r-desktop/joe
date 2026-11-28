@@ -37,7 +37,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTextEdit,
     QVBoxLayout,
-    QWidget,
 )
 from PySide6.QtCore import QUrl
 
@@ -744,7 +743,6 @@ class ChunkCacheBenchmarkWindow(QDialog):
         self.open_text_button.setEnabled(True)
         self.output_button.setEnabled(True)
 
-        normal = float(report["normal"]["elapsed_seconds"])
         cached = float(report["cache"]["elapsed_seconds"])
         saved = float(report["saved_seconds"])
         speedup = float(report["speedup"])
