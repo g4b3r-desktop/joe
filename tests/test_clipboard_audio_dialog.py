@@ -103,6 +103,28 @@ def test_ready_chunk_gets_checkmark_state_and_realtime_factor(qapp, tmp_path):
 
     dialog.close()
 
+def test_ready_chunk_keeps_original_label_when_tts_text_is_normalized(qapp, tmp_path):
+    phrase_path = tmp_path / "phrase_001.wav"
+    write_silent_wav(phrase_path)
+
+    original_phrase = "O Dr. Silva usa GPU e comprou 25% da cota."
+    normalized_phrase = (
+        "O doutor Silva usa gê pê u e comprou vinte e cinco por cento da cota."
+    )
+    dialog = ClipboardAudioDialog(
+        QMediaPlayer(),
+        "",
+        phrases=[original_phrase],
+    )
+
+    dialog.add_chunk(1, phrase_path, 1, normalized_phrase)
+
+    assert dialog.phrase_list.item(0).text() == original_phrase
+    assert dialog.chunk_texts_by_index == {1: original_phrase}
+
+    dialog.close()
+
+
 def test_dialog_appearance_preferences_update_live(qapp):
     settings = QSettings("g4b3r-desktop", "JoeAudioStudio")
     settings.setValue("clipboard_dialog/font_family", "DejaVu Sans")

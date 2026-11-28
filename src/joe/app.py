@@ -67,6 +67,8 @@ from PySide6.QtWidgets import (
 
 from joe.audio_chunk_cache import AudioChunkCache, build_audio_chunk_cache_context
 from joe.audio_chunks import merge_wav_files, split_text_into_chunks, split_text_into_phrases
+from joe.parallel_generation import ParallelChunkJob, run_parallel_chunks
+from joe.shortcut_text import prepare_shortcut_phrases
 from joe.audio_history import AudioHistoryStore
 from joe.project_archive import JOE_AUDIO_PROJECT_EXTENSION, load_joe_audio_project
 from joe.generation_queue import GenerationQueue, GenerationTask
@@ -172,6 +174,8 @@ class ClipboardChunkWorker(QRunnable):
         cache_directory: Path | None = None,
         cache_context: dict[str, object] | None = None,
         reuse_identical_chunks: bool = False,
+        parallel_generators: list[Callable] | None = None,
+        parallel_services: list[PocketTTSService] | None = None,
     ):
         super().__init__()
         import threading
@@ -188,6 +192,8 @@ class ClipboardChunkWorker(QRunnable):
             else None
         )
         self.cache_context = dict(cache_context or {})
+        self.parallel_generators = list(parallel_generators or [])
+        self.parallel_services = list(parallel_services or [])
         self.cancel_event = threading.Event()
         self.signals = ChunkWorkerSignals()
 
@@ -201,51 +207,58 @@ class ClipboardChunkWorker(QRunnable):
 
         try:
             voice_prepared = self.prepare is None
-            for index, text in enumerate(self.chunks, start=1):
-                if self.cancel_event.is_set():
-                    self.signals.cancelled.emit()
-                    return
-
-                destination = self.output_directory / f"part_{index:03d}.wav"
-                cache_key = (
-                    self.chunk_cache.key_for(text, self.cache_context)
-                    if self.chunk_cache is not None
-                    else None
-                )
-                if (
-                    cache_key is not None
-                    and self.chunk_cache is not None
-                    and self.chunk_cache.get(cache_key, destination)
-                ):
-                    self.signals.progress.emit(
-                        f"Trecho {index} de {total}: áudio reutilizado de um lote anterior."
-                    )
-                    result = destination
-                else:
-                    if self.prepare is not None and not voice_prepared:
-                        if self.cancel_event.is_set():
-                            self.signals.cancelled.emit()
-                            return
-                        self.signals.progress.emit(
-                            "Preparando áudio de referência e verificando a voz no Google Drive…"
-                        )
-                        self.prepare()
-                        voice_prepared = True
-
-                    self.signals.progress.emit(f"Gerando trecho {index} de {total}…")
-                    result = self._generate_chunk(index, total, text, destination)
+            if not self.remote and self.parallel_generators:
+                generated = self._generate_parallel_chunks(total)
+            else:
+                for index, text in enumerate(self.chunks, start=1):
                     if self.cancel_event.is_set():
                         self.signals.cancelled.emit()
                         return
-                    if cache_key is not None and self.chunk_cache is not None:
-                        self.chunk_cache.store(cache_key, result)
+
+                    destination = self.output_directory / f"part_{index:03d}.wav"
+                    cache_key = (
+                        self.chunk_cache.key_for(text, self.cache_context)
+                        if self.chunk_cache is not None
+                        else None
+                    )
+                    if (
+                        cache_key is not None
+                        and self.chunk_cache is not None
+                        and self.chunk_cache.get(cache_key, destination)
+                    ):
+                        self.signals.progress.emit(
+                            f"Trecho {index} de {total}: áudio reutilizado de um lote anterior."
+                        )
+                        result = destination
+                    else:
+                        if self.prepare is not None and not voice_prepared:
+                            if self.cancel_event.is_set():
+                                self.signals.cancelled.emit()
+                                return
+                            self.signals.progress.emit(
+                                "Preparando áudio de referência e verificando a voz no Google Drive…"
+                            )
+                            self.prepare()
+                            voice_prepared = True
+
+                        self.signals.progress.emit(f"Gerando trecho {index} de {total}…")
+                        result = self._generate_chunk(index, total, text, destination)
+                        if self.cancel_event.is_set():
+                            self.signals.cancelled.emit()
+                            return
+                        if cache_key is not None and self.chunk_cache is not None:
+                            self.chunk_cache.store(cache_key, result)
+
+                    if self.cancel_event.is_set():
+                        self.signals.cancelled.emit()
+                        return
+
+                    generated.append(result)
+                    self.signals.chunk_ready.emit(index, str(result), total, text)
 
                 if self.cancel_event.is_set():
                     self.signals.cancelled.emit()
                     return
-
-                generated.append(result)
-                self.signals.chunk_ready.emit(index, str(result), total, text)
 
             if self.cancel_event.is_set():
                 self.signals.cancelled.emit()
@@ -267,12 +280,93 @@ class ClipboardChunkWorker(QRunnable):
                 f"{exc}\n\nTraceback técnico:\n{traceback.format_exc()}"
             )
 
+    def _generate_parallel_chunks(self, total: int) -> list[Path]:
+        """Synthesize local clipboard chunks with one isolated service per worker."""
+        jobs: list[ParallelChunkJob] = []
+        generated: dict[int, Path] = {}
+        aliases: dict[int, int] = {}
+        cache_owners: dict[str, int] = {}
+        for index, text in enumerate(self.chunks, start=1):
+            if self.cancel_event.is_set():
+                break
+            destination = self.output_directory / f"part_{index:03d}.wav"
+            cache_key = self.chunk_cache.key_for(text, self.cache_context) if self.chunk_cache is not None else None
+            if cache_key is not None and self.chunk_cache is not None and self.chunk_cache.get(cache_key, destination):
+                generated[index] = destination
+                cache_owners[cache_key] = index
+                self.signals.progress.emit(f"Trecho {index} de {total}: áudio reutilizado do cache.")
+                self.signals.chunk_ready.emit(index, str(destination), total, text)
+                continue
+            if cache_key is not None and cache_key in cache_owners:
+                aliases[index] = cache_owners[cache_key]
+                continue
+            if cache_key is not None:
+                cache_owners[cache_key] = index
+            jobs.append(ParallelChunkJob(index, text, destination, cache_key))
+
+        def make_generator(generator: Callable):
+            def run(job: ParallelChunkJob) -> Path:
+                return self._generate_chunk(
+                    job.index, total, job.text, job.destination, generator=generator
+                )
+            return run
+
+        generators = [make_generator(self.generator)]
+        generators.extend(make_generator(item) for item in self.parallel_generators)
+
+        def started(job: ParallelChunkJob) -> None:
+            self.signals.progress.emit(
+                f"Gerando trecho {job.index} de {total} em paralelo "
+                f"({len(generators)} trabalhador(es))…"
+            )
+
+        def finished(job: ParallelChunkJob, path: Path) -> None:
+            generated[job.index] = path
+            if job.cache_key is not None and self.chunk_cache is not None:
+                self.chunk_cache.store(job.cache_key, path)
+            self.signals.chunk_ready.emit(job.index, str(path), total, job.text)
+
+        def fallback() -> None:
+            self.signals.progress.emit(
+                "Memória insuficiente para manter dois modelos; continuando em sequência…"
+            )
+
+        def cleanup_parallel() -> None:
+            services, self.parallel_services = self.parallel_services, []
+            for service in services:
+                try:
+                    service.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            self.parallel_generators.clear()
+
+        run_parallel_chunks(
+            jobs, generators, is_cancelled=self.cancel_event.is_set,
+            on_started=started, on_finished=finished,
+            on_sequential_fallback=fallback, cleanup_parallel=cleanup_parallel,
+        )
+        if self.cancel_event.is_set():
+            return []
+        for index, owner_index in aliases.items():
+            path = generated[owner_index]
+            generated[index] = path
+            self.signals.chunk_ready.emit(index, str(path), total, self.chunks[index - 1])
+        missing = [index for index in range(1, total + 1) if index not in generated]
+        if missing:
+            raise RuntimeError(
+                "A geração paralela não produziu todos os trechos: "
+                + ", ".join(str(index) for index in missing)
+            )
+        return [generated[index] for index in range(1, total + 1)]
+
     def _generate_chunk(
         self,
         index: int,
         total: int,
         text: str,
         destination: Path,
+        *,
+        generator: Callable | None = None,
     ) -> Path:
         """Tenta cada bloco duas vezes antes de interromper a tarefa."""
         last_error = None
@@ -282,7 +376,8 @@ class ClipboardChunkWorker(QRunnable):
             try:
                 if destination.exists():
                     destination.unlink()
-                result = Path(self.generator(text, destination))
+                active_generator = generator or self.generator
+                result = Path(active_generator(text, destination))
                 if not result.is_file() or result.stat().st_size == 0:
                     raise RuntimeError("O serviço TTS não produziu um WAV válido.")
                 return result
@@ -337,6 +432,124 @@ class TTSGenerationWorker(QRunnable):
     def cancel(self) -> None:
         self.cancel_event.set()
 
+    def _generate_local_chunk(self, service: PocketTTSService, job: ParallelChunkJob, total: int) -> Path:
+        """Generate one local block with the existing two-attempt policy."""
+        last_error: Exception | None = None
+        diagnostics: list[str] = []
+        for attempt in range(2):
+            if self.cancel_event.is_set():
+                return job.destination
+            job.destination.unlink(missing_ok=True)
+            try:
+                service.generate(
+                    job.text, self.task.language, job.destination,
+                    self.task.voice_path, self.task.model_variant,
+                    device_preference=self.task.tts_device,
+                    cpu_threads=self.task.cpu_threads,
+                    quantize=self.task.tts_quantization,
+                    use_cuda_rope_cache=self.task.use_cuda_rope_cache,
+                    sampler_decode_steps=self.task.sampler_decode_steps,
+                    temperature=self.task.temperature,
+                    eos_threshold=self.task.eos_threshold,
+                    frames_after_eos=self.task.frames_after_eos,
+                    max_tokens=self.task.max_tokens,
+                    teacher_force_previous_chunk=self.task.teacher_force_previous_chunk,
+                )
+                if not job.destination.is_file() or job.destination.stat().st_size == 0:
+                    raise RuntimeError("O serviço TTS não produziu um WAV válido.")
+                return job.destination
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                diagnostics.append(
+                    f"Tentativa {attempt + 1}: {type(exc).__name__}: {exc}\n{traceback.format_exc()}"
+                )
+                if attempt == 0 and not self.cancel_event.is_set():
+                    self.signals.progress.emit(
+                        self.task.task_id,
+                        f"Trecho {job.index}: falha temporária; tentando novamente…",
+                    )
+        raise RuntimeError(
+            f"Falha no trecho {job.index} de {total} após duas tentativas: {last_error}\n\n"
+            + "\n\n".join(diagnostics)
+        ) from last_error
+
+    def _generate_local_chunks(self, chunks: list[str], temporary_root: Path) -> list[Path]:
+        """Use independent Pocket TTS service instances for concurrent blocks."""
+        total = len(chunks)
+        workers = min(2, max(1, int(self.task.parallel_workers)))
+        jobs: list[ParallelChunkJob] = []
+        generated: dict[int, Path] = {}
+        aliases: dict[int, int] = {}
+        cache_owners: dict[str, int] = {}
+        for index, chunk_text in enumerate(chunks, start=1):
+            if self.cancel_event.is_set():
+                return []
+            chunk_path = temporary_root / f"part_{index:04d}.wav"
+            cache_key = self.chunk_cache.key_for(chunk_text, self.cache_context) if self.chunk_cache is not None else None
+            if cache_key is not None and self.chunk_cache is not None and self.chunk_cache.get(cache_key, chunk_path):
+                generated[index] = chunk_path
+                cache_owners[cache_key] = index
+                self.signals.progress.emit(
+                    self.task.task_id,
+                    f"Trecho {index} de {total}: áudio reutilizado de um lote anterior.",
+                )
+                continue
+            if cache_key is not None and cache_key in cache_owners:
+                aliases[index] = cache_owners[cache_key]
+                continue
+            if cache_key is not None:
+                cache_owners[cache_key] = index
+            jobs.append(ParallelChunkJob(index, chunk_text, chunk_path, cache_key))
+
+        services = [self.tts_service]
+        for _ in range(1, min(workers, max(1, len(jobs)))):
+            services.append(type(self.tts_service)())
+        generators = [
+            (lambda job, service=service: self._generate_local_chunk(service, job, total))
+            for service in services
+        ]
+
+        def started(job: ParallelChunkJob) -> None:
+            self.signals.progress.emit(
+                self.task.task_id,
+                f"Gerando trecho {job.index} de {total} com {len(generators)} trabalhador(es)…",
+            )
+
+        def finished(job: ParallelChunkJob, path: Path) -> None:
+            generated[job.index] = path
+            if job.cache_key is not None and self.chunk_cache is not None:
+                self.chunk_cache.store(job.cache_key, path)
+
+        def fallback() -> None:
+            self.signals.progress.emit(
+                self.task.task_id,
+                "VRAM/RAM insuficiente para duas instâncias do Pocket TTS; continuando em sequência…",
+            )
+
+        def cleanup_parallel() -> None:
+            for service in services[1:]:
+                try:
+                    service.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        run_parallel_chunks(
+            jobs, generators, is_cancelled=self.cancel_event.is_set,
+            on_started=started, on_finished=finished,
+            on_sequential_fallback=fallback, cleanup_parallel=cleanup_parallel,
+        )
+        if self.cancel_event.is_set():
+            return []
+        for index, owner_index in aliases.items():
+            generated[index] = generated[owner_index]
+        missing = [index for index in range(1, total + 1) if index not in generated]
+        if missing:
+            raise RuntimeError(
+                "A geração paralela não produziu todos os trechos: "
+                + ", ".join(str(index) for index in missing)
+            )
+        return [generated[index] for index in range(1, total + 1)]
+
     def run(self) -> None:
         started_at = time.perf_counter()
         attempt_diagnostics: list[str] = []
@@ -387,138 +600,146 @@ class TTSGenerationWorker(QRunnable):
                 temporary_root = Path(temp_dir)
                 generated: list[Path] = []
 
-                for index, chunk_text in enumerate(chunks, start=1):
+                if remote is None and self.task.parallel_workers > 1:
+                    generated = self._generate_local_chunks(chunks, temporary_root)
+                else:
+                    for index, chunk_text in enumerate(chunks, start=1):
+                        if self.cancel_event.is_set():
+                            self.signals.cancelled.emit(self.task.task_id)
+                            return
+
+                        current_stage = f"Trecho {index} de {len(chunks)}"
+                        chunk_path = temporary_root / f"part_{index:04d}.wav"
+                        cache_key = (
+                            self.chunk_cache.key_for(chunk_text, self.cache_context)
+                            if self.chunk_cache is not None
+                            else None
+                        )
+                        if (
+                            cache_key is not None
+                            and self.chunk_cache is not None
+                            and self.chunk_cache.get(cache_key, chunk_path)
+                        ):
+                            self.signals.progress.emit(
+                                self.task.task_id,
+                                f"Trecho {index} de {len(chunks)}: áudio reutilizado de um lote anterior.",
+                            )
+                            generated.append(chunk_path)
+                            continue
+
+                        self.signals.progress.emit(
+                            self.task.task_id,
+                            f"Gerando trecho {index} de {len(chunks)}…",
+                        )
+                        if not remote_voice_prepared and remote is not None:
+                            self.signals.progress.emit(
+                                self.task.task_id,
+                                "Enviando áudio de referência e preparando a voz no Google Drive…",
+                            )
+                            prepared_voice = remote.prepare_voice(
+                                self.task.voice_path,
+                                self.task.language,
+                                self.task.model_variant,
+                                name=self.task.voice_alias,
+                            )
+                            remote_voice_id = str(prepared_voice.get("voice_id") or "")
+                            if not remote_voice_id:
+                                raise ColabAPIError(
+                                    "O Colab não retornou o identificador da voz preparada no Drive."
+                                )
+                            remote_voice_prepared = True
+
+                        last_error: Exception | None = None
+
+                        for attempt in range(2):
+                            if self.cancel_event.is_set():
+                                self.signals.cancelled.emit(self.task.task_id)
+                                return
+                            chunk_path.unlink(missing_ok=True)
+                            try:
+                                if remote is not None:
+                                    audio_data = remote.generate_audio(
+                                        chunk_text,
+                                        self.task.language,
+                                        self.task.voice_path,
+                                        cancel_event=self.cancel_event,
+                                        model_variant=self.task.model_variant,
+                                        voice_id=remote_voice_id,
+                                        sampler_decode_steps=self.task.sampler_decode_steps,
+                                        temperature=self.task.temperature,
+                                        eos_threshold=self.task.eos_threshold,
+                                        frames_after_eos=self.task.frames_after_eos,
+                                        max_tokens=self.task.max_tokens,
+                                        teacher_force_previous_chunk=(
+                                            self.task.teacher_force_previous_chunk
+                                        ),
+                                    )
+                                    if self.cancel_event.is_set():
+                                        self.signals.cancelled.emit(self.task.task_id)
+                                        return
+                                    write_bytes_atomically(chunk_path, audio_data)
+                                else:
+                                    self.tts_service.generate(
+                                        chunk_text,
+                                        self.task.language,
+                                        chunk_path,
+                                        self.task.voice_path,
+                                        self.task.model_variant,
+                                        device_preference=self.task.tts_device,
+                                        cpu_threads=self.task.cpu_threads,
+                                        quantize=self.task.tts_quantization,
+                                        use_cuda_rope_cache=self.task.use_cuda_rope_cache,
+                                        sampler_decode_steps=self.task.sampler_decode_steps,
+                                        temperature=self.task.temperature,
+                                        eos_threshold=self.task.eos_threshold,
+                                        frames_after_eos=self.task.frames_after_eos,
+                                        max_tokens=self.task.max_tokens,
+                                        teacher_force_previous_chunk=(
+                                            self.task.teacher_force_previous_chunk
+                                        ),
+                                    )
+                                if not chunk_path.is_file() or chunk_path.stat().st_size == 0:
+                                    raise RuntimeError("O serviço TTS não produziu um WAV válido.")
+                                last_error = None
+                                break
+                            except ColabAPIError as exc:
+                                if exc.cancelled or self.cancel_event.is_set():
+                                    self.signals.cancelled.emit(self.task.task_id)
+                                    return
+                                last_error = exc
+                                attempt_diagnostics.append(
+                                    f"{current_stage}, tentativa {attempt + 1}: "
+                                    f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                if self.cancel_event.is_set():
+                                    self.signals.cancelled.emit(self.task.task_id)
+                                    return
+                                last_error = exc
+                                attempt_diagnostics.append(
+                                    f"{current_stage}, tentativa {attempt + 1}: "
+                                    f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
+                                )
+
+                            if attempt == 0:
+                                self.signals.progress.emit(
+                                    self.task.task_id,
+                                    f"Trecho {index}: falha temporária; tentando novamente…",
+                                )
+
+                        if last_error is not None:
+                            raise RuntimeError(
+                                f"Falha no trecho {index} de {len(chunks)} após duas tentativas: "
+                                f"{last_error}"
+                            ) from last_error
+                        if cache_key is not None and self.chunk_cache is not None:
+                            self.chunk_cache.store(cache_key, chunk_path)
+                        generated.append(chunk_path)
+
                     if self.cancel_event.is_set():
                         self.signals.cancelled.emit(self.task.task_id)
                         return
 
-                    current_stage = f"Trecho {index} de {len(chunks)}"
-                    chunk_path = temporary_root / f"part_{index:04d}.wav"
-                    cache_key = (
-                        self.chunk_cache.key_for(chunk_text, self.cache_context)
-                        if self.chunk_cache is not None
-                        else None
-                    )
-                    if (
-                        cache_key is not None
-                        and self.chunk_cache is not None
-                        and self.chunk_cache.get(cache_key, chunk_path)
-                    ):
-                        self.signals.progress.emit(
-                            self.task.task_id,
-                            f"Trecho {index} de {len(chunks)}: áudio reutilizado de um lote anterior.",
-                        )
-                        generated.append(chunk_path)
-                        continue
-
-                    self.signals.progress.emit(
-                        self.task.task_id,
-                        f"Gerando trecho {index} de {len(chunks)}…",
-                    )
-                    if not remote_voice_prepared and remote is not None:
-                        self.signals.progress.emit(
-                            self.task.task_id,
-                            "Enviando áudio de referência e preparando a voz no Google Drive…",
-                        )
-                        prepared_voice = remote.prepare_voice(
-                            self.task.voice_path,
-                            self.task.language,
-                            self.task.model_variant,
-                            name=self.task.voice_alias,
-                        )
-                        remote_voice_id = str(prepared_voice.get("voice_id") or "")
-                        if not remote_voice_id:
-                            raise ColabAPIError(
-                                "O Colab não retornou o identificador da voz preparada no Drive."
-                            )
-                        remote_voice_prepared = True
-
-                    last_error: Exception | None = None
-
-                    for attempt in range(2):
-                        if self.cancel_event.is_set():
-                            self.signals.cancelled.emit(self.task.task_id)
-                            return
-                        chunk_path.unlink(missing_ok=True)
-                        try:
-                            if remote is not None:
-                                audio_data = remote.generate_audio(
-                                    chunk_text,
-                                    self.task.language,
-                                    self.task.voice_path,
-                                    cancel_event=self.cancel_event,
-                                    model_variant=self.task.model_variant,
-                                    voice_id=remote_voice_id,
-                                    sampler_decode_steps=self.task.sampler_decode_steps,
-                                    temperature=self.task.temperature,
-                                    eos_threshold=self.task.eos_threshold,
-                                    frames_after_eos=self.task.frames_after_eos,
-                                    max_tokens=self.task.max_tokens,
-                                    teacher_force_previous_chunk=(
-                                        self.task.teacher_force_previous_chunk
-                                    ),
-                                )
-                                if self.cancel_event.is_set():
-                                    self.signals.cancelled.emit(self.task.task_id)
-                                    return
-                                write_bytes_atomically(chunk_path, audio_data)
-                            else:
-                                self.tts_service.generate(
-                                    chunk_text,
-                                    self.task.language,
-                                    chunk_path,
-                                    self.task.voice_path,
-                                    self.task.model_variant,
-                                    device_preference=self.task.tts_device,
-                                    cpu_threads=self.task.cpu_threads,
-                                    quantize=self.task.tts_quantization,
-                                    use_cuda_rope_cache=self.task.use_cuda_rope_cache,
-                                    sampler_decode_steps=self.task.sampler_decode_steps,
-                                    temperature=self.task.temperature,
-                                    eos_threshold=self.task.eos_threshold,
-                                    frames_after_eos=self.task.frames_after_eos,
-                                    max_tokens=self.task.max_tokens,
-                                    teacher_force_previous_chunk=(
-                                        self.task.teacher_force_previous_chunk
-                                    ),
-                                )
-                            if not chunk_path.is_file() or chunk_path.stat().st_size == 0:
-                                raise RuntimeError("O serviço TTS não produziu um WAV válido.")
-                            last_error = None
-                            break
-                        except ColabAPIError as exc:
-                            if exc.cancelled or self.cancel_event.is_set():
-                                self.signals.cancelled.emit(self.task.task_id)
-                                return
-                            last_error = exc
-                            attempt_diagnostics.append(
-                                f"{current_stage}, tentativa {attempt + 1}: "
-                                f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
-                            )
-                        except Exception as exc:  # noqa: BLE001
-                            if self.cancel_event.is_set():
-                                self.signals.cancelled.emit(self.task.task_id)
-                                return
-                            last_error = exc
-                            attempt_diagnostics.append(
-                                f"{current_stage}, tentativa {attempt + 1}: "
-                                f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
-                            )
-
-                        if attempt == 0:
-                            self.signals.progress.emit(
-                                self.task.task_id,
-                                f"Trecho {index}: falha temporária; tentando novamente…",
-                            )
-
-                    if last_error is not None:
-                        raise RuntimeError(
-                            f"Falha no trecho {index} de {len(chunks)} após duas tentativas: "
-                            f"{last_error}"
-                        ) from last_error
-                    if cache_key is not None and self.chunk_cache is not None:
-                        self.chunk_cache.store(cache_key, chunk_path)
-                    generated.append(chunk_path)
 
                 if self.cancel_event.is_set():
                     self.signals.cancelled.emit(self.task.task_id)
@@ -2705,6 +2926,17 @@ class JoeWindow(QMainWindow):
             "gerações locais; valores acima do número de núcleos disponíveis não são oferecidos."
         )
 
+        self.tts_parallel_workers = QSpinBox()
+        self.tts_parallel_workers.setRange(1, 2)
+        self.tts_parallel_workers.setValue(
+            max(1, min(2, self.app_settings.value("tts_parallel_workers", 1, type=int)))
+        )
+        self.tts_parallel_workers.setToolTip(
+            "1 = sequencial. 2 = sintetiza dois blocos ao mesmo tempo com instâncias independentes. "
+            "Consome mais RAM/VRAM; se faltar memória, o Joe recua para sequência. "
+            "O Google Colab permanece sequencial nesta versão."
+        )
+
         self.tts_quantization = QCheckBox("Usar quantização dinâmica INT8 na CPU")
         saved_quantization = self.app_settings.value(
             "tts_quantization", True, type=bool
@@ -2745,6 +2977,7 @@ class JoeWindow(QMainWindow):
         self.tts_hardware_info.setWordWrap(True)
         self.tts_device.currentIndexChanged.connect(self._save_tts_hardware_settings)
         self.tts_cpu_threads.valueChanged.connect(self._save_tts_hardware_settings)
+        self.tts_parallel_workers.valueChanged.connect(self._save_tts_hardware_settings)
         self.tts_quantization.toggled.connect(self._save_tts_hardware_settings)
         self.tts_cuda_quantization.toggled.connect(self._save_tts_hardware_settings)
         self.tts_cuda_rope_cache.toggled.connect(self._save_tts_hardware_settings)
@@ -2846,6 +3079,7 @@ class JoeWindow(QMainWindow):
         hardware_form.addRow("Perfil de desempenho", self.tts_performance_profile)
         hardware_form.addRow("Dispositivo para geração local", self.tts_device)
         hardware_form.addRow("Threads da CPU", self.tts_cpu_threads)
+        hardware_form.addRow("Blocos simultâneos (local)", self.tts_parallel_workers)
         hardware_form.addRow("Quantização na CPU", self.tts_quantization)
         hardware_form.addRow("Quantização na GPU", self.tts_cuda_quantization)
         hardware_form.addRow("Otimização CUDA FP32", self.tts_cuda_rope_cache)
@@ -4395,6 +4629,7 @@ class JoeWindow(QMainWindow):
             for name in (
                 "tts_device",
                 "tts_cpu_threads",
+                "tts_parallel_workers",
                 "tts_quantization",
                 "tts_cuda_quantization",
                 "tts_cuda_rope_cache",
@@ -4410,6 +4645,7 @@ class JoeWindow(QMainWindow):
             self.app_settings.setValue("tts_performance_profile", "custom")
         self.app_settings.setValue("tts_device", str(self.tts_device.currentData() or "cpu"))
         self.app_settings.setValue("tts_cpu_threads", int(self.tts_cpu_threads.value()))
+        self.app_settings.setValue("tts_parallel_workers", int(self.tts_parallel_workers.value()))
         self.app_settings.setValue(
             "tts_quantization", bool(self.tts_quantization.isChecked())
         )
@@ -5472,6 +5708,7 @@ class JoeWindow(QMainWindow):
                 self.clipboard_generation_worker is not None
                 or self.clipboard_recognition_worker is not None
                 or self.active_worker is not None
+                or self.active_generation_worker is not None
             ),
         )
         if shortcut_action == "focus":
@@ -5517,7 +5754,6 @@ class JoeWindow(QMainWindow):
         language = str(self.tts_language.currentData())
         model_variant = str(self.tts_model_variant.currentData() or language)
         try:
-            speech_text = self._prepared_speech_text(copied_text, language)
             remote = (
                 self._colab_client()
                 if self.processing_mode.currentData() == "colab"
@@ -5530,11 +5766,21 @@ class JoeWindow(QMainWindow):
             recognition_enabled = bool(
                 self.clipboard_recognize_generated_audio.isChecked()
             )
-            chunks = (
-                split_text_into_phrases(speech_text, max_chars=chunk_size)
-                if interactive_phrases
-                else split_text_into_chunks(speech_text, max_chars=chunk_size)
-            )
+            if interactive_phrases:
+                display_phrases, chunks = prepare_shortcut_phrases(
+                    copied_text,
+                    max_chars=chunk_size,
+                    language=language,
+                    prepare_for_speech=lambda phrase: self._prepared_speech_text(
+                        phrase, language
+                    ),
+                )
+            else:
+                speech_text = self._prepared_speech_text(copied_text, language)
+                display_phrases = []
+                chunks = split_text_into_chunks(
+                    speech_text, max_chars=chunk_size
+                )
             if not chunks:
                 raise ValueError("Não há texto para converter em áudio.")
         except Exception as exc:  # noqa: BLE001
@@ -5610,6 +5856,10 @@ class JoeWindow(QMainWindow):
             if remote_voice_session is not None:
                 remote_voice_session.prepare()
 
+        parallel_clipboard_generators: list[Callable] = []
+        parallel_clipboard_services: list[PocketTTSService] = []
+        parallel_workers = 1 if remote_voice_session is not None else int(self.tts_parallel_workers.value())
+
         if remote_voice_session is not None:
             def generate_clipboard_chunk(chunk_text: str, output_path: Path) -> Path:
                 audio_data = remote_voice_session.generate_audio(
@@ -5618,19 +5868,27 @@ class JoeWindow(QMainWindow):
                 write_bytes_atomically(output_path, audio_data)
                 return output_path
         else:
-            def generate_clipboard_chunk(chunk_text: str, output_path: Path) -> Path:
-                return self.tts.generate(
-                    chunk_text,
-                    language,
-                    str(output_path),
-                    voice,
-                    model_variant,
-                    device_preference=tts_device,
-                    cpu_threads=cpu_threads,
-                    quantize=self._tts_quantization_enabled_for_device(tts_device),
-                    use_cuda_rope_cache=use_cuda_rope_cache,
-                    **tts_generation_parameters,
-                )
+            def make_local_clipboard_generator(service: PocketTTSService):
+                def generate(chunk_text: str, output_path: Path) -> Path:
+                    return service.generate(
+                        chunk_text,
+                        language,
+                        str(output_path),
+                        voice,
+                        model_variant,
+                        device_preference=tts_device,
+                        cpu_threads=cpu_threads,
+                        quantize=self._tts_quantization_enabled_for_device(tts_device),
+                        use_cuda_rope_cache=use_cuda_rope_cache,
+                        **tts_generation_parameters,
+                    )
+                return generate
+
+            generate_clipboard_chunk = make_local_clipboard_generator(self.tts)
+            for _ in range(1, parallel_workers):
+                service = PocketTTSService()
+                parallel_clipboard_services.append(service)
+                parallel_clipboard_generators.append(make_local_clipboard_generator(service))
 
         if shortcut_action == "replace":
             # Replace only after validating the new clipboard text and preparing
@@ -5661,7 +5919,7 @@ class JoeWindow(QMainWindow):
             self.player,
             self.tts_output_directory.text().strip(),
             self,
-            phrases=chunks if interactive_phrases else [],
+            phrases=display_phrases if interactive_phrases else [],
             recognition_enabled=recognition_enabled,
             settings=self.app_settings,
         )
@@ -5712,6 +5970,8 @@ class JoeWindow(QMainWindow):
                 },
             ),
             reuse_identical_chunks=self.tts_reuse_identical_chunks.isChecked(),
+            parallel_generators=parallel_clipboard_generators,
+            parallel_services=parallel_clipboard_services,
         )
         self.clipboard_generation_worker = worker
 
@@ -5898,6 +6158,7 @@ class JoeWindow(QMainWindow):
                 remote_url=remote_url,
                 remote_token=remote_token,
                 reuse_identical_chunks=self.tts_reuse_identical_chunks.isChecked(),
+                parallel_workers=int(self.tts_parallel_workers.value()),
                 **self._tts_generation_parameters(),
             )
         except ValueError as exc:
