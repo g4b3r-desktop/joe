@@ -96,7 +96,7 @@ def test_photon_timestamp_error_preserves_transcript_without_fake_segments(tmp_p
         "audio": str(audio),
         "timestamps": "segment",
     }
-    assert speech.transcribe.call_args_list[1].kwargs == {}
+    assert speech.transcribe.call_args_list[1].kwargs == {"audio": str(audio)}
 
 
 def test_transformers_backend_explicitly_reports_missing_timestamps(tmp_path):
