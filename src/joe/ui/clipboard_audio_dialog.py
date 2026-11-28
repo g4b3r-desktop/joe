@@ -841,7 +841,12 @@ class ClipboardAudioDialog(QDialog):
         if self.is_closing:
             return
         self.chunk_paths_by_index[index] = audio_path
-        self.chunk_texts_by_index[index] = str(text)
+        display_text = (
+            self.phrase_texts[index - 1]
+            if 1 <= index <= len(self.phrase_texts)
+            else str(text)
+        )
+        self.chunk_texts_by_index[index] = display_text
         self.chunk_paths.append(audio_path)
         self.chunk_durations[index] = wav_duration_seconds(audio_path)
         if 1 <= index <= self.phrase_list.count():
