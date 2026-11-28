@@ -3414,7 +3414,7 @@ class JoeWindow(QMainWindow):
 
     def _build_player_tab(self) -> QWidget:
         self.advanced_player = AdvancedAudioPlayer(
-            self.player, self.audio_output, self
+            self.player, self.audio_output, self, settings=self.app_settings
         )
         self.advanced_player.status_message.connect(
             lambda message: self.statusBar().showMessage(message, 8000)
@@ -5422,6 +5422,7 @@ class JoeWindow(QMainWindow):
                     project.get("recognized_text")
                     or project.get("recognized_segments")
                 ),
+                settings=self.app_settings,
             )
             dialog.setWindowTitle(f"Joe — {Path(filename).name}")
             dialog.temp_dir = temp_dir
@@ -5662,6 +5663,7 @@ class JoeWindow(QMainWindow):
             self,
             phrases=chunks if interactive_phrases else [],
             recognition_enabled=recognition_enabled,
+            settings=self.app_settings,
         )
         dialog.temp_dir = temp_dir
         dialog.set_text_preview(copied_text)
