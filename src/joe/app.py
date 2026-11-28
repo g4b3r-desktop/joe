@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from joe.audio_chunk_cache import AudioChunkCache, build_audio_chunk_cache_context
 from joe.audio_chunks import merge_wav_files, split_text_into_chunks, split_text_into_phrases
 from joe.audio_history import AudioHistoryStore
 from joe.project_archive import JOE_AUDIO_PROJECT_EXTENSION, load_joe_audio_project
@@ -168,6 +169,9 @@ class ClipboardChunkWorker(QRunnable):
         final_path: Path,
         remote: bool = False,
         prepare: Callable[[], object] | None = None,
+        cache_directory: Path | None = None,
+        cache_context: dict[str, object] | None = None,
+        reuse_identical_chunks: bool = False,
     ):
         super().__init__()
         import threading
@@ -178,6 +182,12 @@ class ClipboardChunkWorker(QRunnable):
         self.final_path = final_path
         self.remote = remote
         self.prepare = prepare
+        self.chunk_cache = (
+            AudioChunkCache(cache_directory)
+            if reuse_identical_chunks and cache_directory is not None
+            else None
+        )
+        self.cache_context = dict(cache_context or {})
         self.cancel_event = threading.Event()
         self.signals = ChunkWorkerSignals()
 
@@ -190,23 +200,45 @@ class ClipboardChunkWorker(QRunnable):
         total = len(self.chunks)
 
         try:
-            if self.prepare is not None:
-                if self.cancel_event.is_set():
-                    self.signals.cancelled.emit()
-                    return
-                self.signals.progress.emit(
-                    "Preparando áudio de referência e verificando a voz no Google Drive…"
-                )
-                self.prepare()
-
+            voice_prepared = self.prepare is None
             for index, text in enumerate(self.chunks, start=1):
                 if self.cancel_event.is_set():
                     self.signals.cancelled.emit()
                     return
 
                 destination = self.output_directory / f"part_{index:03d}.wav"
-                self.signals.progress.emit(f"Gerando trecho {index} de {total}…")
-                result = self._generate_chunk(index, total, text, destination)
+                cache_key = (
+                    self.chunk_cache.key_for(text, self.cache_context)
+                    if self.chunk_cache is not None
+                    else None
+                )
+                if (
+                    cache_key is not None
+                    and self.chunk_cache is not None
+                    and self.chunk_cache.get(cache_key, destination)
+                ):
+                    self.signals.progress.emit(
+                        f"Trecho {index} de {total}: áudio reutilizado de um lote anterior."
+                    )
+                    result = destination
+                else:
+                    if self.prepare is not None and not voice_prepared:
+                        if self.cancel_event.is_set():
+                            self.signals.cancelled.emit()
+                            return
+                        self.signals.progress.emit(
+                            "Preparando áudio de referência e verificando a voz no Google Drive…"
+                        )
+                        self.prepare()
+                        voice_prepared = True
+
+                    self.signals.progress.emit(f"Gerando trecho {index} de {total}…")
+                    result = self._generate_chunk(index, total, text, destination)
+                    if self.cancel_event.is_set():
+                        self.signals.cancelled.emit()
+                        return
+                    if cache_key is not None and self.chunk_cache is not None:
+                        self.chunk_cache.store(cache_key, result)
 
                 if self.cancel_event.is_set():
                     self.signals.cancelled.emit()
@@ -284,10 +316,21 @@ class TTSGenerationSignals(QObject):
 class TTSGenerationWorker(QRunnable):
     """Generate one queued TTS request in cancellable sentence-sized blocks."""
 
-    def __init__(self, task: GenerationTask, tts_service: PocketTTSService) -> None:
+    def __init__(
+        self,
+        task: GenerationTask,
+        tts_service: PocketTTSService,
+        cache_directory: Path | None = None,
+    ) -> None:
         super().__init__()
         self.task = task
         self.tts_service = tts_service
+        self.chunk_cache = (
+            AudioChunkCache(cache_directory)
+            if task.reuse_identical_chunks and cache_directory is not None
+            else None
+        )
+        self.cache_context: dict[str, object] = {}
         self.cancel_event = threading.Event()
         self.signals = TTSGenerationSignals()
 
@@ -310,22 +353,36 @@ class TTSGenerationWorker(QRunnable):
                 else None
             )
             remote_voice_id = None
-            if remote is not None and self.task.voice_path:
-                self.signals.progress.emit(
-                    self.task.task_id,
-                    "Enviando áudio de referência e preparando a voz no Google Drive…",
+            remote_voice_prepared = remote is None or not self.task.voice_path
+            cache_settings = build_generation_settings(
+                device=self.task.tts_device,
+                cpu_threads=self.task.cpu_threads,
+                quantization=self.task.tts_quantization,
+                profile=self.task.tts_profile,
+                remote=self.task.remote,
+                use_cuda_rope_cache=self.task.use_cuda_rope_cache,
+            )
+            cache_settings.update(
+                {
+                    "effective_quantization": self.task.tts_quantization,
+                    "sampler_decode_steps": self.task.sampler_decode_steps,
+                    "temperature": self.task.temperature,
+                    "eos_threshold": self.task.eos_threshold,
+                    "frames_after_eos": self.task.frames_after_eos,
+                    "max_tokens": self.task.max_tokens,
+                    "teacher_force_previous_chunk": (
+                        self.task.teacher_force_previous_chunk
+                    ),
+                }
+            )
+            if self.chunk_cache is not None:
+                self.cache_context = build_audio_chunk_cache_context(
+                    backend="colab" if self.task.remote else "local",
+                    language=self.task.language,
+                    model_variant=self.task.model_variant,
+                    voice_path=self.task.voice_path,
+                    settings=cache_settings,
                 )
-                prepared_voice = remote.prepare_voice(
-                    self.task.voice_path,
-                    self.task.language,
-                    self.task.model_variant,
-                    name=self.task.voice_alias,
-                )
-                remote_voice_id = str(prepared_voice.get("voice_id") or "")
-                if not remote_voice_id:
-                    raise ColabAPIError(
-                        "O Colab não retornou o identificador da voz preparada no Drive."
-                    )
             with tempfile.TemporaryDirectory(prefix="joe-tts-queue-") as temp_dir:
                 temporary_root = Path(temp_dir)
                 generated: list[Path] = []
@@ -336,11 +393,46 @@ class TTSGenerationWorker(QRunnable):
                         return
 
                     current_stage = f"Trecho {index} de {len(chunks)}"
+                    chunk_path = temporary_root / f"part_{index:04d}.wav"
+                    cache_key = (
+                        self.chunk_cache.key_for(chunk_text, self.cache_context)
+                        if self.chunk_cache is not None
+                        else None
+                    )
+                    if (
+                        cache_key is not None
+                        and self.chunk_cache is not None
+                        and self.chunk_cache.get(cache_key, chunk_path)
+                    ):
+                        self.signals.progress.emit(
+                            self.task.task_id,
+                            f"Trecho {index} de {len(chunks)}: áudio reutilizado de um lote anterior.",
+                        )
+                        generated.append(chunk_path)
+                        continue
+
                     self.signals.progress.emit(
                         self.task.task_id,
                         f"Gerando trecho {index} de {len(chunks)}…",
                     )
-                    chunk_path = temporary_root / f"part_{index:04d}.wav"
+                    if not remote_voice_prepared and remote is not None:
+                        self.signals.progress.emit(
+                            self.task.task_id,
+                            "Enviando áudio de referência e preparando a voz no Google Drive…",
+                        )
+                        prepared_voice = remote.prepare_voice(
+                            self.task.voice_path,
+                            self.task.language,
+                            self.task.model_variant,
+                            name=self.task.voice_alias,
+                        )
+                        remote_voice_id = str(prepared_voice.get("voice_id") or "")
+                        if not remote_voice_id:
+                            raise ColabAPIError(
+                                "O Colab não retornou o identificador da voz preparada no Drive."
+                            )
+                        remote_voice_prepared = True
+
                     last_error: Exception | None = None
 
                     for attempt in range(2):
@@ -424,6 +516,8 @@ class TTSGenerationWorker(QRunnable):
                             f"Falha no trecho {index} de {len(chunks)} após duas tentativas: "
                             f"{last_error}"
                         ) from last_error
+                    if cache_key is not None and self.chunk_cache is not None:
+                        self.chunk_cache.store(cache_key, chunk_path)
                     generated.append(chunk_path)
 
                 if self.cancel_event.is_set():
@@ -1322,6 +1416,12 @@ class JoeWindow(QMainWindow):
         self.asr = ParakeetReduxService()
         self._applying_tts_profile = False
         self.app_settings = QSettings("g4b3r-desktop", "JoeAudioStudio")
+        cache_location = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.CacheLocation
+        )
+        if not cache_location:
+            cache_location = str(Path.home() / ".cache" / "joe-audio-studio")
+        self.audio_chunk_cache_directory = Path(cache_location) / "tts-chunks"
         self.thread_pool = QThreadPool(self)
         self.thread_pool.setMaxThreadCount(1)
         self.active_worker: FunctionWorker | None = None
@@ -3061,11 +3161,30 @@ class JoeWindow(QMainWindow):
             lambda checked: self.app_settings.setValue("history_save_text", bool(checked))
         )
 
+        self.tts_reuse_identical_chunks = QCheckBox(
+            "Reutilizar áudios de trechos idênticos de lotes anteriores"
+        )
+        self.tts_reuse_identical_chunks.setChecked(
+            self.app_settings.value("tts_reuse_identical_chunks", False, type=bool)
+        )
+        self.tts_reuse_identical_chunks.setToolTip(
+            "Antes de sintetizar cada trecho, procura um WAV já gerado com o mesmo texto falado, "
+            "voz, idioma, modelo e parâmetros. O cache é local, persiste entre sessões e "
+            "também detecta repetições dentro do lote atual. Ele ocupa até 512 MiB; itens antigos "
+            "são removidos automaticamente. Desativar a opção não apaga o cache."
+        )
+        self.tts_reuse_identical_chunks.toggled.connect(
+            lambda checked: self.app_settings.setValue(
+                "tts_reuse_identical_chunks", bool(checked)
+            )
+        )
+
         output_group = QGroupBox("Arquivos, histórico e atalho de texto copiado")
         output_form = QFormLayout(output_group)
         output_form.addRow("Pasta para salvar", output_folder_row)
         output_form.addRow("", self.tts_auto_filename)
         output_form.addRow("Privacidade do histórico", self.history_save_text_check)
+        output_form.addRow("", self.tts_reuse_identical_chunks)
         output_form.addRow("Tamanho dos blocos do atalho", self.clipboard_chunk_size)
         output_form.addRow("", self.clipboard_interactive_phrases)
         output_form.addRow("", self.clipboard_recognize_generated_audio)
@@ -5573,6 +5692,18 @@ class JoeWindow(QMainWindow):
                 if remote_voice_session is not None and remote_reference_audio
                 else None
             ),
+            cache_directory=self.audio_chunk_cache_directory,
+            cache_context=build_audio_chunk_cache_context(
+                backend="colab" if remote is not None else "local",
+                language=language,
+                model_variant=model_variant,
+                voice_path=voice_source,
+                settings={
+                    **generation_settings,
+                    "effective_quantization": tts_quantization,
+                },
+            ),
+            reuse_identical_chunks=self.tts_reuse_identical_chunks.isChecked(),
         )
         self.clipboard_generation_worker = worker
 
@@ -5758,6 +5889,7 @@ class JoeWindow(QMainWindow):
                 remote=remote,
                 remote_url=remote_url,
                 remote_token=remote_token,
+                reuse_identical_chunks=self.tts_reuse_identical_chunks.isChecked(),
                 **self._tts_generation_parameters(),
             )
         except ValueError as exc:
@@ -5809,7 +5941,11 @@ class JoeWindow(QMainWindow):
             return
 
         self.generation_queue.start(task.task_id)
-        worker = TTSGenerationWorker(task, self.tts)
+        worker = TTSGenerationWorker(
+            task,
+            self.tts,
+            cache_directory=self.audio_chunk_cache_directory,
+        )
         self.active_generation_worker = worker
         worker.signals.progress.connect(self._generation_progress)
         worker.signals.finished.connect(self._generation_completed)
@@ -6262,6 +6398,7 @@ class JoeWindow(QMainWindow):
             self.tts_frames_after_eos,
             self.tts_max_tokens,
             self.tts_teacher_force_previous_chunk,
+            self.tts_reuse_identical_chunks,
             self.tts_benchmark_button,
             self.tts_cuda_quant_benchmark_runs,
             self.tts_cuda_quant_benchmark_button,
