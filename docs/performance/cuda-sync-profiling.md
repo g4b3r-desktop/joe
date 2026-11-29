@@ -1,52 +1,82 @@
-# Perfil de sincronização CPU–CUDA do Pocket TTS
+# Perfil CUDA — Pocket TTS
 
-O script `scripts/profile_cuda_sync.py` é um diagnóstico isolado para investigar por que a CPU continua ativa durante a geração com CUDA. Ele não altera o serviço normal nem modifica o critério de parada por EOS.
+O script `scripts/profile_cuda_sync.py` investiga os operadores PyTorch, o lançamento de kernels CUDA e as sincronizações CPU↔GPU. Ele não modifica o serviço normal nem o critério de parada EOS.
 
-## Execução recomendada
+## Janela curta por padrão
 
-Use o mesmo texto e a mesma configuração que produziram o melhor resultado no benchmark:
+O perfilador agora limita cada bloco a **40 caracteres por worker**, em vez de perfilar blocos de 280 caracteres. Com dois workers, coleta somente os dois primeiros blocos curtos em paralelo. Isso reduz o número de passos autoregressivos e o tamanho dos dados coletados.
+
+O limite pode ser aumentado explicitamente:
+
+```bash
+python scripts/profile_cuda_sync.py --input TEST.txt --max-chars-per-chunk 120
+```
+
+O profiling sempre acrescenta overhead; seus tempos não são benchmark de velocidade.
+
+## Três modos independentes
+
+### 1. Linha do tempo leve
+
+Captura atividades CPU/CUDA, sem pilhas nem formatos de tensores. Exporta o trace Chrome/Perfetto da janela curta:
 
 ```bash
 python scripts/profile_cuda_sync.py \
   --input TEST.txt \
   --language portuguese \
   --model-variant portuguese_24l \
-  --threads 1 \
-  --interop-threads 4 \
-  --workers 2 \
-  --warmups 2
+  --threads 1 --interop-threads 4 --workers 2 \
+  --warmups 2 \
+  --profile-mode timeline
 ```
 
-O processo prepara duas instâncias independentes, aquece cada uma duas vezes e perfila um lote de dois blocos em paralelo. A divisão usa o mesmo limite padrão de 280 caracteres do benchmark de CPU.
+Gera `pocket-tts-cuda-trace.json`, `relatorio.md` e `resultados.json`.
 
-## Arquivos gerados
+### 2. Pilhas de chamadas
 
-- `pocket-tts-cuda-trace.json`: trace CPU/CUDA no formato Chrome/Perfetto.
-- `relatorio.md`: operações mais demoradas e candidatos a sincronização.
-- `resultados.json`: métricas estruturadas para comparação.
+Ativa somente `with_stack=True`; não exporta o trace gigante por padrão. Gera `operator-stacks.txt` agrupado por até cinco níveis de pilha:
 
-Por padrão, os arquivos ficam em `reports/cuda-sync-profile-AAAAmmdd-HHMMSS/`. O trace pode ser aberto no visualizador Perfetto ou no visualizador de traces do Chrome.
+```bash
+python scripts/profile_cuda_sync.py \
+  --input TEST.txt \
+  --language portuguese \
+  --model-variant portuguese_24l \
+  --threads 1 --interop-threads 4 --workers 2 \
+  --warmups 2 \
+  --profile-mode stacks
+```
 
-## Atribuição das operações à origem no código
+### 3. Formatos dos tensores
 
-Para identificar quais chamadas do Flow LM ou do Mimi geram a maior parte dos kernels, repita com `--with-stack --record-shapes`. O profiler habilita `with_stack=True` e `record_shapes=True` e grava `operator-stacks.txt`, agrupando operadores PyTorch por até cinco níveis de pilha e ordenando por tempo próprio de CPU. Isso aumenta o overhead e o tamanho dos arquivos; use essa execução apenas para atribuição, não para medir velocidade.
+Ativa somente `record_shapes=True` e gera `operator-shapes.txt`, agrupado por formato de entrada:
 
-## O que observar
+```bash
+python scripts/profile_cuda_sync.py \
+  --input TEST.txt \
+  --language portuguese \
+  --model-variant portuguese_24l \
+  --threads 1 --interop-threads 4 --workers 2 \
+  --warmups 2 \
+  --profile-mode shapes
+```
 
-1. `aten::item` e `aten::_local_scalar_dense`: conversões de tensores em escalares Python.
-2. `cudaStreamSynchronize`, `cudaEventSynchronize` e `cudaDeviceSynchronize`: esperas explícitas no caminho CUDA.
-3. Intervalos vazios nas faixas da GPU enquanto há trabalho ativo na CPU.
-4. Duração e frequência dos kernels lançados pelo Flow LM e pelo decoder Mimi.
+### Coleta combinada (mais pesada)
 
-A documentação PyTorch explica que `torch.profiler.profile` pode coletar atividades CPU e CUDA e exportar a linha do tempo em Chrome JSON. As orientações de performance também listam `cuda_tensor.item()` e transferências CUDA→CPU entre as operações que podem provocar sincronização. Isso torna o trace útil para investigar a hipótese, mas não prova antecipadamente que esse seja o gargalo dominante.
+Use `--profile-mode combined` somente quando precisar correlacionar pilhas e formatos na mesma execução. Mesmo nessa opção, o trace Chrome não é exportado automaticamente.
 
-## Limitações e segurança
+Para exportar também o trace em qualquer modo, acrescente `--export-trace`. Isso aumenta o uso de disco e memória; prefira a linha do tempo separada quando precisar inspecionar eventos no Perfetto.
 
-- O profiler acrescenta overhead. Não compare sua duração diretamente com os números do benchmark de velocidade.
-- O trace é feito com dois blocos simultâneos, não com todos os nove blocos do arquivo. Isso isola a concorrência de dois workers e reduz o tamanho do trace.
-- A presença de `aten::item` no resumo confirma a operação, mas a linha do tempo é necessária para avaliar o impacto real.
-- `operator-stacks.txt` ajuda a localizar os operadores PyTorch que estão lançando trabalho, mas o trace continua sendo necessário para relacionar os operadores aos kernels e às esperas da GPU.
-- A ausência de um evento no resumo não prova ausência de sincronização; confira se a versão instalada do PyTorch/CUPTI registrou as atividades esperadas.
-- Não remova `is_eos.item()` nem substitua a parada dinâmica por EOS sem um experimento separado que compare conteúdo, duração, cortes, qualidade auditiva e velocidade.
+As opções antigas `--with-stack` e `--record-shapes` continuam aceitas como compatibilidade. Quando usadas sem `--profile-mode`, selecionam o modo stacks, shapes ou combined conforme os flags informados.
 
-O script usa CUDA FP32, sem quantização INT8 e sem cache RoPE, a menos que essas opções sejam explicitamente habilitadas.
+## Interpretação
+
+- `cudaLaunchKernel`: custo de despacho do driver/runtime no host; compare chamadas e tempo próprio de CPU.
+- `aten::item` e `aten::_local_scalar_dense`: candidatos a leituras escalares que podem sincronizar CUDA.
+- `cudaStreamSynchronize`, `cudaEventSynchronize` e `cudaDeviceSynchronize`: esperas explícitas no caminho CUDA.
+- `cudaMemcpyAsync` pode ser transferência legítima; muitas chamadas não provam, isoladamente, um gargalo.
+- O trace do modo timeline permite ver os intervalos entre kernels e a relação entre faixas CPU/GPU.
+- Ausência de um evento no resumo não prova ausência de sincronização; a cobertura depende da versão do PyTorch/CUPTI e dos workers internos.
+
+**Não remova `is_eos.item()` com base apenas no perfil.** Uma alteração no critério de parada exige teste separado de duração, texto, cortes e qualidade auditiva do WAV.
+
+O padrão continua CUDA FP32, sem quantização INT8 e sem cache RoPE, salvo quando habilitados explicitamente.

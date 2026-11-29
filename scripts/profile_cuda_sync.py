@@ -49,13 +49,61 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--interop-threads", type=int, default=4)
     parser.add_argument("--workers", type=int, choices=(1, 2), default=2)
     parser.add_argument("--warmups", type=int, default=2)
-    parser.add_argument("--max-chars-per-chunk", type=int, default=280)
+    parser.add_argument(
+        "--max-chars-per-chunk",
+        type=int,
+        default=40,
+        help="Limite curto por bloco; aumente explicitamente para ampliar a janela.",
+    )
+    parser.add_argument(
+        "--profile-mode",
+        choices=("timeline", "stacks", "shapes", "combined"),
+        default=None,
+        help="Coleta: trace leve, pilhas, formatos ou pilhas+formatos.",
+    )
+    parser.add_argument(
+        "--export-trace",
+        action="store_true",
+        help="Exporta Chrome JSON também nos modos stacks/shapes/combined.",
+    )
     parser.add_argument("--quantize-cuda", action="store_true")
     parser.add_argument("--cuda-rope-cache", action="store_true")
-    parser.add_argument("--with-stack", action="store_true", help="Registra pilhas de operadores; aumenta overhead e tamanho do trace.")
-    parser.add_argument("--record-shapes", action="store_true", help="Registra formatos de tensores; aumenta overhead e tamanho do trace.")
+    parser.add_argument(
+        "--with-stack",
+        action="store_true",
+        help="Compatibilidade: habilita a coleta de pilhas.",
+    )
+    parser.add_argument(
+        "--record-shapes",
+        action="store_true",
+        help="Compatibilidade: habilita a coleta de formatos.",
+    )
     parser.add_argument("--output-dir", type=Path, default=None)
     return parser
+
+
+def _resolve_profile_settings(args: argparse.Namespace) -> dict[str, object]:
+    """Resolve collector settings while preserving the legacy boolean flags."""
+    mode = args.profile_mode
+    if mode is None:
+        if args.with_stack and args.record_shapes:
+            mode = "combined"
+        elif args.with_stack:
+            mode = "stacks"
+        elif args.record_shapes:
+            mode = "shapes"
+        else:
+            mode = "timeline"
+
+    capture_stack = mode in ("stacks", "combined") or args.with_stack
+    capture_shapes = mode in ("shapes", "combined") or args.record_shapes
+    export_trace = mode == "timeline" or args.export_trace
+    return {
+        "mode": mode,
+        "with_stack": capture_stack,
+        "record_shapes": capture_shapes,
+        "export_trace": export_trace,
+    }
 
 
 def _read_input(path_text: str) -> tuple[str, str]:
@@ -143,7 +191,10 @@ def _write_report(
     args: argparse.Namespace,
     chunks_profiled: int,
     summary: dict[str, list[dict[str, object]]],
-    trace_path: Path,
+    trace_path: Path | None,
+    profile_mode: str,
+    stack_report_path: Path | None,
+    shapes_report_path: Path | None,
 ) -> None:
     lines = [
         "# Perfil CUDA — Pocket TTS",
@@ -151,15 +202,23 @@ def _write_report(
         f"- Entrada: {source_label}",
         f"- Modelo: {args.model_variant} ({args.language})",
         f"- Configuração: intra-op={args.threads}, inter-op={args.interop_threads}, workers={args.workers}",
+        f"- Modo de profiling: {profile_mode}",
+        f"- Limite por bloco perfilado: {args.max_chars_per_chunk} caracteres",
         f"- Blocos perfilados em paralelo: {chunks_profiled}",
         "- O profiling acrescenta overhead; não use este tempo como benchmark de velocidade.",
-        f"- Trace completo: {trace_path.name}",
+        f"- Trace completo: {trace_path.name if trace_path else 'não exportado neste modo'}",
+    ]
+    if stack_report_path:
+        lines.append(f"- Pilhas: {stack_report_path.name}")
+    if shapes_report_path:
+        lines.append(f"- Formatos: {shapes_report_path.name}")
+    lines.extend([
         "",
         "## Candidatos a sincronização",
         "",
         "| Operação | Chamadas | CPU total (ms) | CPU próprio (ms) | Dispositivo próprio (ms) |",
         "|---|---:|---:|---:|---:|",
-    ]
+    ])
     if not summary["sync_candidates"]:
         lines.append("| Nenhum evento correspondente capturado | — | — | — | — |")
     for row in summary["sync_candidates"]:
@@ -183,16 +242,15 @@ def _write_report(
         "",
         "## Como interpretar",
         "",
-        "- aten::item e aten::_local_scalar_dense são candidatos importantes porque convertem valores de tensor em escalares Python.",
+        "- aten::item e aten::_local_scalar_dense são candidatos a leituras escalares com possível sincronização.",
         "- cudaStreamSynchronize, cudaEventSynchronize e cudaDeviceSynchronize indicam esperas explícitas no caminho CUDA.",
         "- cudaMemcpy* pode representar transferências legítimas; não é automaticamente um gargalo.",
-        "- Abra o trace JSON em chrome://tracing ou no Perfetto para ver a linha do tempo CPU/GPU e os intervalos entre kernels.",
-        "- Um evento ausente no resumo não prova que não houve sincronização: confirme a linha do tempo e a cobertura do profiler para os workers internos.",
-        "- Não remova is_eos.item() com base apenas neste relatório. Uma alteração na parada por EOS precisa de teste independente de duração, conteúdo e qualidade do WAV.",
+        "- O modo timeline exporta o trace curto; os modos stacks/shapes salvam tabelas sem gerar JSON de centenas de MB por padrão.",
+        "- Use --export-trace nos modos stacks/shapes/combined somente quando precisar da linha do tempo completa daquela janela.",
+        "- Não remova is_eos.item() com base apenas neste relatório. Valide duração, conteúdo e qualidade do WAV em um teste separado.",
         "",
     ])
     (output_dir / "relatorio.md").write_text("\n".join(lines), encoding="utf-8")
-
 
 def run(args: argparse.Namespace) -> Path:
     if args.threads < 1 or args.interop_threads < 1:
@@ -201,6 +259,9 @@ def run(args: argparse.Namespace) -> Path:
         raise ValueError("--warmups precisa ser pelo menos 1.")
     if args.max_chars_per_chunk < 40:
         raise ValueError("--max-chars-per-chunk precisa ser pelo menos 40.")
+
+    profile_settings = _resolve_profile_settings(args)
+    profile_mode = str(profile_settings["mode"])
 
     text, source_label = _read_input(args.input)
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -238,7 +299,11 @@ def run(args: argparse.Namespace) -> Path:
         )
 
     services = [PocketTTSService() for _ in range(args.workers)]
-    trace_path = output_dir / "pocket-tts-cuda-trace.json"
+    trace_path = (
+        output_dir / "pocket-tts-cuda-trace.json"
+        if profile_settings["export_trace"]
+        else None
+    )
     try:
         # Warm each independent service before starting the profiler.
         with tempfile.TemporaryDirectory(prefix="joe-cuda-sync-warmup-") as warmup_root:
@@ -268,9 +333,9 @@ def run(args: argparse.Namespace) -> Path:
             ]
             with torch.profiler.profile(
                 activities=activities,
-                record_shapes=args.record_shapes,
+                record_shapes=bool(profile_settings["record_shapes"]),
                 profile_memory=False,
-                with_stack=args.with_stack,
+                with_stack=bool(profile_settings["with_stack"]),
             ) as profiler:
                 with ThreadPoolExecutor(max_workers=args.workers) as executor:
                     futures = [
@@ -288,16 +353,34 @@ def run(args: argparse.Namespace) -> Path:
                     for future in futures:
                         future.result()
 
-        profiler.export_chrome_trace(str(trace_path))
+        if trace_path is not None:
+            profiler.export_chrome_trace(str(trace_path))
         summary = _summarize_events(profiler.key_averages())
         stack_report_path = None
-        if args.with_stack:
+        if profile_settings["with_stack"]:
             stack_report_path = output_dir / "operator-stacks.txt"
             stack_table = profiler.key_averages(group_by_stack_n=5).table(
                 sort_by="self_cpu_time_total", row_limit=60
             )
             stack_report_path.write_text(stack_table + "\n", encoding="utf-8")
-        _write_report(output_dir, source_label, args, args.workers, summary, trace_path)
+        shapes_report_path = None
+        if profile_settings["record_shapes"]:
+            shapes_report_path = output_dir / "operator-shapes.txt"
+            shapes_table = profiler.key_averages(group_by_input_shape=True).table(
+                sort_by="self_cpu_time_total", row_limit=60
+            )
+            shapes_report_path.write_text(shapes_table + "\n", encoding="utf-8")
+        _write_report(
+            output_dir,
+            source_label,
+            args,
+            args.workers,
+            summary,
+            trace_path,
+            profile_mode,
+            stack_report_path,
+            shapes_report_path,
+        )
         metadata = {
             "source_label": source_label,
             "model_variant": args.model_variant,
@@ -307,13 +390,16 @@ def run(args: argparse.Namespace) -> Path:
             "workers": args.workers,
             "warmups_per_worker": args.warmups,
             "chunks_profiled": args.workers,
+            "max_chars_per_chunk": args.max_chars_per_chunk,
+            "profile_mode": profile_mode,
             "quantize_cuda": args.quantize_cuda,
             "cuda_rope_cache": args.cuda_rope_cache,
-            "with_stack": args.with_stack,
-            "record_shapes": args.record_shapes,
+            "with_stack": bool(profile_settings["with_stack"]),
+            "record_shapes": bool(profile_settings["record_shapes"]),
             **summary,
-            "trace_file": trace_path.name,
+            "trace_file": trace_path.name if trace_path else None,
             "operator_stacks_file": stack_report_path.name if stack_report_path else None,
+            "operator_shapes_file": shapes_report_path.name if shapes_report_path else None,
         }
         (output_dir / "resultados.json").write_text(
             json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
@@ -323,7 +409,12 @@ def run(args: argparse.Namespace) -> Path:
         for service in services:
             service.close()
 
-    print(f"Trace salvo em: {trace_path}")
+    if trace_path:
+        print(f"Trace salvo em: {trace_path}")
+    if stack_report_path:
+        print(f"Pilhas salvas em: {stack_report_path}")
+    if shapes_report_path:
+        print(f"Formatos salvos em: {shapes_report_path}")
     print(f"Relatório salvo em: {output_dir / 'relatorio.md'}")
     return output_dir
 

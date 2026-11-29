@@ -35,6 +35,14 @@ def test_parser_defaults_to_winning_cuda_thread_configuration():
     assert args.model_variant == "portuguese_24l"
     assert args.with_stack is False
     assert args.record_shapes is False
+    assert args.max_chars_per_chunk == 40
+    settings = module._resolve_profile_settings(args)
+    assert settings == {
+        "mode": "timeline",
+        "with_stack": False,
+        "record_shapes": False,
+        "export_trace": True,
+    }
 
 
 def test_parser_enables_optional_stack_and_shape_capture():
@@ -44,6 +52,11 @@ def test_parser_enables_optional_stack_and_shape_capture():
     ])
     assert args.with_stack is True
     assert args.record_shapes is True
+    settings = module._resolve_profile_settings(args)
+    assert settings["mode"] == "combined"
+    assert settings["with_stack"] is True
+    assert settings["record_shapes"] is True
+    assert settings["export_trace"] is False
 
 
 def test_summary_extracts_item_and_cuda_synchronization_candidates():
@@ -96,3 +109,44 @@ def test_summary_accepts_profiler_events_without_device_time_fields():
 
     assert len(summary["sync_candidates"]) == 1
     assert summary["sync_candidates"][0]["device_self_ms"] == 0.0
+
+
+
+def test_profile_modes_keep_heavy_metadata_separate():
+    module = _load_script()
+    parser = module._build_parser()
+
+    stack_args = parser.parse_args(["--input", "TEST.txt", "--profile-mode", "stacks"])
+    stack_settings = module._resolve_profile_settings(stack_args)
+    assert stack_settings["with_stack"] is True
+    assert stack_settings["record_shapes"] is False
+    assert stack_settings["export_trace"] is False
+
+    shape_args = parser.parse_args(["--input", "TEST.txt", "--profile-mode", "shapes"])
+    shape_settings = module._resolve_profile_settings(shape_args)
+    assert shape_settings["with_stack"] is False
+    assert shape_settings["record_shapes"] is True
+    assert shape_settings["export_trace"] is False
+
+    timeline_args = parser.parse_args([
+        "--input", "TEST.txt", "--profile-mode", "timeline", "--export-trace"
+    ])
+    timeline_settings = module._resolve_profile_settings(timeline_args)
+    assert timeline_settings["export_trace"] is True
+
+
+def test_combined_mode_can_export_trace_only_when_requested():
+    module = _load_script()
+    parser = module._build_parser()
+
+    args = parser.parse_args(["--input", "TEST.txt", "--profile-mode", "combined"])
+    settings = module._resolve_profile_settings(args)
+    assert settings["with_stack"] is True
+    assert settings["record_shapes"] is True
+    assert settings["export_trace"] is False
+
+    args = parser.parse_args([
+        "--input", "TEST.txt", "--profile-mode", "combined", "--export-trace"
+    ])
+    settings = module._resolve_profile_settings(args)
+    assert settings["export_trace"] is True
