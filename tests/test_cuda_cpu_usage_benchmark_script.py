@@ -24,13 +24,17 @@ def test_cuda_cpu_usage_benchmark_script_compiles():
     compile(source, str(SCRIPT), "exec")
 
 
-def test_scenario_matrix_covers_thread_and_worker_combinations():
+def test_scenario_matrix_covers_intra_interop_and_worker_combinations():
     module = _load_script()
-    assert module._scenario_matrix([1, 2], [1, 2]) == [
-        (1, 1),
-        (2, 1),
-        (1, 2),
-        (2, 2),
+    assert module._scenario_matrix([1, 2], [1, 2], [1, 4]) == [
+        (1, 1, 1),
+        (2, 1, 1),
+        (1, 4, 1),
+        (2, 4, 1),
+        (1, 1, 2),
+        (2, 1, 2),
+        (1, 4, 2),
+        (2, 4, 2),
     ]
 
 
@@ -45,6 +49,7 @@ def test_parser_keeps_safe_default_sweep():
     module = _load_script()
     args = module._build_parser().parse_args(["--input", "texto.txt"])
     assert args.threads == [1, 2]
+    assert args.interop_threads == [1, 4]
     assert args.workers == [1, 2]
     assert args.runs == 3
     assert args.warmups == 1

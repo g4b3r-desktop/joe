@@ -237,7 +237,7 @@ Duas instâncias consomem mais RAM ou VRAM. Se a segunda instância encontrar fa
 
 ## Benchmark de consumo de CPU com CUDA
 
-A pasta `scripts/` inclui `benchmark_cuda_cpu_usage.py` para comparar 1/2 threads intra-op com 1/2 workers locais usando o mesmo texto, voz e modelo. O benchmark roda cada cenário em um processo separado e registra CPU do processo, CPU global, RAM, utilização/VRAM da NVIDIA e velocidade de geração. Veja [a pesquisa e instruções completas](docs/performance/cpu-usage-reduction.md).
+A pasta `scripts/` inclui `benchmark_cuda_cpu_usage.py` para comparar 1/2 threads intra-op, 1/4 threads inter-op e 1/2 workers locais usando o mesmo texto, voz e modelo. O benchmark roda cada cenário em um processo separado e registra CPU do processo, CPU global, RAM, utilização/VRAM da NVIDIA e velocidade de geração. Veja [a pesquisa e instruções completas](docs/performance/cpu-usage-reduction.md).
 
 ```bash
 python scripts/benchmark_cuda_cpu_usage.py --input texto_longo.txt --language portuguese --model-variant portuguese_24l

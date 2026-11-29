@@ -39,11 +39,16 @@ def _read_input(path_text: str) -> tuple[str, str]:
     return text, label
 
 
-def _scenario_matrix(thread_values: list[int], worker_values: list[int]) -> list[tuple[int, int]]:
-    """Return every requested pair in a stable order that alternates worker count."""
+def _scenario_matrix(
+    thread_values: list[int],
+    worker_values: list[int],
+    interop_values: list[int],
+) -> list[tuple[int, int, int]]:
+    """Return every intra-op, inter-op and worker combination in stable order."""
     return [
-        (threads, workers)
+        (threads, interop_threads, workers)
         for workers in worker_values
+        for interop_threads in interop_values
         for threads in thread_values
     ]
 
@@ -159,7 +164,7 @@ class _ResourceMonitor:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Compara threads intra-op do PyTorch e workers paralelos em CUDA, "
+            "Compara threads intra-op/inter-op do PyTorch e workers paralelos em CUDA, "
             "medindo CPU do processo, CPU global, RAM, GPU, VRAM e velocidade."
         )
     )
@@ -177,6 +182,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Pasta HF_HOME; por padrão usa .models/huggingface do checkout.",
     )
     parser.add_argument("--threads", type=int, nargs="+", default=[1, 2])
+    parser.add_argument(
+        "--interop-threads", type=int, nargs="+", default=[1, 4],
+        help="Threads inter-op do PyTorch; cada cenário usa um processo novo.",
+    )
     parser.add_argument("--workers", type=int, nargs="+", choices=[1, 2], default=[1, 2])
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--warmups", type=int, default=1)
@@ -192,6 +201,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--worker-mode", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--worker-threads", type=int, default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--worker-interop-threads", type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--worker-count", type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--result-json", type=Path, default=None, help=argparse.SUPPRESS)
     return parser
@@ -211,7 +221,12 @@ def _load_hf_token_without_printing() -> None:
 
 
 def _run_worker(args: argparse.Namespace, text: str) -> dict[str, object]:
-    if args.worker_threads is None or args.worker_count not in (1, 2):
+    if (
+        args.worker_threads is None
+        or args.worker_interop_threads is None
+        or args.worker_interop_threads < 1
+        or args.worker_count not in (1, 2)
+    ):
         raise ValueError("Configuração interna de threads/workers inválida.")
     if args.runs < 1 or args.warmups < 1:
         raise ValueError("Use pelo menos uma geração medida e um aquecimento.")
@@ -226,7 +241,10 @@ def _run_worker(args: argparse.Namespace, text: str) -> dict[str, object]:
     except ImportError as exc:
         raise RuntimeError("PyTorch não está instalado no ambiente do Joe.") from exc
 
+    # Set both pools before loading the model or starting any worker thread.
+    # Inter-op is configured once per process, so each matrix case runs in a child.
     torch.set_num_threads(int(args.worker_threads))
+    torch.set_num_interop_threads(int(args.worker_interop_threads))
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA não está disponível nesta instalação do PyTorch.")
 
@@ -333,6 +351,7 @@ def _run_worker(args: argparse.Namespace, text: str) -> dict[str, object]:
         audio_values = [item["audio_duration_seconds"] for item in run_results]
         return {
             "threads": int(args.worker_threads),
+            "interop_threads": int(args.worker_interop_threads),
             "workers": int(args.worker_count),
             "model_variant": model_variant,
             "language": args.language,
@@ -364,21 +383,21 @@ def _format_report(results: list[dict[str, object]], source_label: str) -> str:
         "- CPU do processo pode passar de 100%: 100% equivale a um núcleo lógico totalmente ocupado.",
         "- CPU global é a utilização do computador inteiro; VRAM é a memória total reportada pelo NVIDIA-SMI.",
         "",
-        "| Threads | Workers | Velocidade mediana | CPU Joe média / pico | CPU global média | GPU média | RAM pico | VRAM pico |",
-        "|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Intra-op | Inter-op | Workers | Velocidade mediana | CPU Joe média / pico | CPU global média | GPU média | RAM pico | VRAM pico |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for result in results:
         if result.get("error"):
             lines.append(
-                f"| {result.get('threads', '—')} | {result.get('workers', '—')} | "
-                f"FALHOU | — | — | — | — | — |"
+                f"| {result.get('threads', '—')} | {result.get('interop_threads', '—')} | "
+                f"{result.get('workers', '—')} | FALHOU | — | — | — | — | — |"
             )
             lines.extend(["", f"Erro: {result['error']}", ""])
             continue
         gpu_mean = result.get("gpu_utilization_mean_percent")
         vram_peak = result.get("vram_used_peak_mb")
         lines.append(
-            f"| {result['threads']} | {result['workers']} | "
+            f"| {result['threads']} | {result['interop_threads']} | {result['workers']} | "
             f"{float(result['speed_median_x']):.2f}× | "
             f"{float(result['process_cpu_mean_percent']):.1f}% / "
             f"{float(result['process_cpu_peak_percent']):.1f}% | "
@@ -411,6 +430,10 @@ def _parent_main(args: argparse.Namespace) -> int:
         raise ValueError("--warmups deve ser pelo menos 1.")
     if not args.threads or any(value < 1 or value > 128 for value in args.threads):
         raise ValueError("--threads aceita inteiros entre 1 e 128.")
+    if not args.interop_threads or any(
+        value < 1 or value > 128 for value in args.interop_threads
+    ):
+        raise ValueError("--interop-threads aceita inteiros entre 1 e 128.")
     if not args.workers or any(value not in (1, 2) for value in args.workers):
         raise ValueError("--workers aceita 1 e/ou 2.")
     if args.max_chars_per_chunk < 40:
@@ -425,14 +448,17 @@ def _parent_main(args: argparse.Namespace) -> int:
     )
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    scenarios = _scenario_matrix(args.threads, args.workers)
+    scenarios = _scenario_matrix(args.threads, args.workers, args.interop_threads)
     print(f"Texto: {source_label}")
     print(f"Cenários: {len(scenarios)} | execuções por cenário: {args.runs}")
     print("Cada cenário roda em um processo separado para isolar os pools de threads.")
 
     results: list[dict[str, object]] = []
-    for index, (threads, workers) in enumerate(scenarios, start=1):
-        print(f"[{index}/{len(scenarios)}] CUDA: {threads} thread(s), {workers} worker(s)…")
+    for index, (threads, interop_threads, workers) in enumerate(scenarios, start=1):
+        print(
+            f"[{index}/{len(scenarios)}] CUDA: intra-op={threads}, "
+            f"inter-op={interop_threads}, workers={workers}…"
+        )
         result_path = output_dir / f"scenario_{index:02d}.json"
         command = [
             sys.executable,
@@ -444,6 +470,7 @@ def _parent_main(args: argparse.Namespace) -> int:
             "--max-chars-per-chunk", str(args.max_chars_per_chunk),
             "--worker-mode",
             "--worker-threads", str(threads),
+            "--worker-interop-threads", str(interop_threads),
             "--worker-count", str(workers),
             "--result-json", str(result_path),
         ]
@@ -486,6 +513,7 @@ def _parent_main(args: argparse.Namespace) -> int:
         else:
             detail = (completed.stderr or completed.stdout or "Falha sem detalhes retornados.").strip()
             result = {"threads": threads, "workers": workers, "error": detail[-2000:]}
+        result.setdefault("interop_threads", interop_threads)
         if completed.returncode != 0 and not result.get("error"):
             result["error"] = f"Processo terminou com código {completed.returncode}."
         results.append(result)
@@ -528,7 +556,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.result_json is not None:
                 args.result_json.parent.mkdir(parents=True, exist_ok=True)
                 args.result_json.write_text(
-                    json.dumps({"threads": args.worker_threads, "workers": args.worker_count, "error": error}, ensure_ascii=False, indent=2) + "\n",
+                    json.dumps({
+                        "threads": args.worker_threads,
+                        "interop_threads": args.worker_interop_threads,
+                        "workers": args.worker_count,
+                        "error": error,
+                    }, ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
             print(error, file=sys.stderr)

@@ -126,14 +126,20 @@ Esta branch contém pesquisa e plano de avaliação; ainda não modifica o compo
 
 ## Benchmark reproduzível adicionado à branch
 
-O script `scripts/benchmark_cuda_cpu_usage.py` mede as quatro combinações padrão de forma isolada, cada uma em um processo Python novo:
+O script `scripts/benchmark_cuda_cpu_usage.py` mede as oito combinações padrão de forma isolada, cada uma em um processo Python novo:
 
-| Cenário | Threads intra-op | Workers |
-|---|---:|---:|
-| A | 1 | 1 |
-| B | 2 | 1 |
-| C | 1 | 2 |
-| D | 2 | 2 |
+| Threads intra-op | Threads inter-op | Workers |
+|---:|---:|---:|
+| 1 | 1 | 1 |
+| 2 | 1 | 1 |
+| 1 | 4 | 1 |
+| 2 | 4 | 1 |
+| 1 | 1 | 2 |
+| 2 | 1 | 2 |
+| 1 | 4 | 2 |
+| 2 | 4 | 2 |
+
+O teste anterior manteve inter-op em 4 em todos os cenários. A nova matriz compara 1 versus 4 para verificar se o pool inter-op contribui para o consumo ou para a velocidade. PyTorch exige configurar `torch.set_num_interop_threads()` antes do início de trabalho inter-op e permite fazê-lo uma única vez por processo; por isso cada cenário é isolado em um processo filho.
 
 Exemplo de execução:
 
@@ -148,7 +154,7 @@ python scripts/benchmark_cuda_cpu_usage.py \
 
 Use um texto que resulte em pelo menos dois blocos depois da divisão (idealmente um texto que produza 60–120 segundos de áudio). O benchmark mantém a mesma divisão de texto em todas as combinações. Carregamento do modelo e aquecimentos ficam fora da medição; o tempo medido inclui geração dos blocos e junção dos WAVs.
 
-O script define `OMP_NUM_THREADS` e `MKL_NUM_THREADS` no processo filho e configura `torch.set_num_threads()` antes de carregar o Pocket TTS. Os workers usam instâncias independentes, tal como a geração paralela do Joe. Se a segunda instância não couber na VRAM/RAM, o cenário é marcado como falha — não como ganho de performance.
+O script define `OMP_NUM_THREADS` e `MKL_NUM_THREADS` no processo filho e configura `torch.set_num_threads()` e `torch.set_num_interop_threads()` antes de carregar o Pocket TTS. Os workers usam instâncias independentes, tal como a geração paralela do Joe. Se a segunda instância não couber na VRAM/RAM, o cenário é marcado como falha — não como ganho de performance.
 
 Métricas recolhidas:
 - CPU média, P95 e pico do processo Joe (percentual por núcleo; pode passar de 100%).
