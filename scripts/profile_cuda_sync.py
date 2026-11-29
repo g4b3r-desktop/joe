@@ -285,7 +285,6 @@ def run(args: argparse.Namespace) -> Path:
                     ]
                     for future in futures:
                         future.result()
-                torch.cuda.synchronize()
 
         profiler.export_chrome_trace(str(trace_path))
         summary = _summarize_events(profiler.key_averages())
