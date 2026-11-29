@@ -233,3 +233,12 @@ MVP: interface desktop, geração WAV em fila sequencial com progresso por taref
 Em **Configurações → Hardware e desempenho do Pocket TTS**, a opção **Blocos simultâneos (local)** permite escolher 1 (sequencial, padrão) ou 2 trabalhadores. Cada trabalhador paralelo usa uma instância independente do Pocket TTS; os WAVs são reunidos sempre na ordem original. A geração pelo atalho usa a mesma opção e respeita o cache de trechos repetidos.
 
 Duas instâncias consomem mais RAM ou VRAM. Se a segunda instância encontrar falta de memória, o Joe libera a cópia extra e continua os blocos pendentes sequencialmente. O Google Colab permanece com um trabalhador nesta versão, pois o backend Pocket TTS não garante segurança para solicitações concorrentes.
+
+
+## Benchmark de consumo de CPU com CUDA
+
+A pasta `scripts/` inclui `benchmark_cuda_cpu_usage.py` para comparar 1/2 threads intra-op, 1/4 threads inter-op e 1/2 workers locais usando o mesmo texto, voz e modelo. O benchmark roda cada cenário em um processo separado e registra CPU do processo, CPU global, RAM, utilização/VRAM da NVIDIA e velocidade de geração. Veja [a pesquisa e instruções completas](docs/performance/cpu-usage-reduction.md).
+
+```bash
+python scripts/benchmark_cuda_cpu_usage.py --input texto_longo.txt --language portuguese --model-variant portuguese_24l
+```
