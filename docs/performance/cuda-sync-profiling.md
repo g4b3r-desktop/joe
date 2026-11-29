@@ -27,6 +27,10 @@ O processo prepara duas instâncias independentes, aquece cada uma duas vezes e 
 
 Por padrão, os arquivos ficam em `reports/cuda-sync-profile-AAAAmmdd-HHMMSS/`. O trace pode ser aberto no visualizador Perfetto ou no visualizador de traces do Chrome.
 
+## Atribuição das operações à origem no código
+
+Para identificar quais chamadas do Flow LM ou do Mimi geram a maior parte dos kernels, repita com `--with-stack --record-shapes`. O profiler habilita `with_stack=True` e `record_shapes=True` e grava `operator-stacks.txt`, agrupando operadores PyTorch por até cinco níveis de pilha e ordenando por tempo próprio de CPU. Isso aumenta o overhead e o tamanho dos arquivos; use essa execução apenas para atribuição, não para medir velocidade.
+
 ## O que observar
 
 1. `aten::item` e `aten::_local_scalar_dense`: conversões de tensores em escalares Python.
@@ -41,6 +45,7 @@ A documentação PyTorch explica que `torch.profiler.profile` pode coletar ativi
 - O profiler acrescenta overhead. Não compare sua duração diretamente com os números do benchmark de velocidade.
 - O trace é feito com dois blocos simultâneos, não com todos os nove blocos do arquivo. Isso isola a concorrência de dois workers e reduz o tamanho do trace.
 - A presença de `aten::item` no resumo confirma a operação, mas a linha do tempo é necessária para avaliar o impacto real.
+- `operator-stacks.txt` ajuda a localizar os operadores PyTorch que estão lançando trabalho, mas o trace continua sendo necessário para relacionar os operadores aos kernels e às esperas da GPU.
 - A ausência de um evento no resumo não prova ausência de sincronização; confira se a versão instalada do PyTorch/CUPTI registrou as atividades esperadas.
 - Não remova `is_eos.item()` nem substitua a parada dinâmica por EOS sem um experimento separado que compare conteúdo, duração, cortes, qualidade auditiva e velocidade.
 
