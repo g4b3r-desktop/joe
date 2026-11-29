@@ -33,6 +33,17 @@ def test_parser_defaults_to_winning_cuda_thread_configuration():
     assert args.workers == 2
     assert args.warmups == 2
     assert args.model_variant == "portuguese_24l"
+    assert args.with_stack is False
+    assert args.record_shapes is False
+
+
+def test_parser_enables_optional_stack_and_shape_capture():
+    module = _load_script()
+    args = module._build_parser().parse_args([
+        "--input", "TEST.txt", "--with-stack", "--record-shapes"
+    ])
+    assert args.with_stack is True
+    assert args.record_shapes is True
 
 
 def test_summary_extracts_item_and_cuda_synchronization_candidates():
