@@ -52,6 +52,11 @@ def default_model_search_roots(
         hf_path = Path(hf_home).expanduser()
         candidates.extend((hf_path / "hub", hf_path))
 
+    joe_model_cache = os.environ.get("JOE_MODEL_CACHE", "").strip()
+    if joe_model_cache:
+        joe_cache_path = Path(joe_model_cache).expanduser()
+        candidates.extend((joe_cache_path / "hub", joe_cache_path))
+
     xdg_cache_home = os.environ.get("XDG_CACHE_HOME", "").strip()
     cache_home = Path(xdg_cache_home).expanduser() if xdg_cache_home else home / ".cache"
     candidates.extend(

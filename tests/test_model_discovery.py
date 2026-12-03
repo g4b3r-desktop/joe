@@ -74,3 +74,10 @@ def test_default_search_roots_use_home_when_xdg_is_not_set(tmp_path, monkeypatch
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
     roots = default_model_search_roots(home=home, project_root=tmp_path / "project")
     assert home / ".cache" / "joe-audio-studio" / "huggingface" / "hub" in roots
+
+def test_default_search_roots_include_explicit_joe_model_cache(tmp_path, monkeypatch):
+    override = tmp_path / "model-cache"
+    monkeypatch.setenv("JOE_MODEL_CACHE", str(override))
+    roots = default_model_search_roots(home=tmp_path / "home", project_root=tmp_path / "project")
+    assert override / "hub" in roots
+    assert override in roots
