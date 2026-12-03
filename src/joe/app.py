@@ -113,6 +113,7 @@ from joe.pocket_tts_models import (
     model_variants_for_language,
 )
 from joe.text_normalization import normalize_text_for_tts
+from joe.markdown_to_speech import looks_like_markdown, markdown_to_speech
 from joe.pronunciation_rules import (
     load_pronunciation_rules,
     serialize_pronunciation_rules,
@@ -2638,6 +2639,40 @@ class JoeWindow(QMainWindow):
         )
         QDesktopServices.openUrl(QUrl(url))
 
+    def _import_markdown_file(self) -> None:
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Importar documento Markdown",
+            "",
+            "Arquivos Markdown (*.md *.markdown *.mdown *.mkd);;Todos os arquivos (*)",
+        )
+        if not file_path:
+            return
+
+        path = Path(file_path)
+        try:
+            content = path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            QMessageBox.critical(
+                self,
+                "Não foi possível importar o Markdown",
+                f"Falha ao ler {path.name} como UTF-8:\n{exc}",
+            )
+            return
+
+        if not content.strip():
+            QMessageBox.information(
+                self, "Documento vazio", "O arquivo Markdown não contém texto."
+            )
+            return
+
+        self.tts_text.setPlainText(content)
+        self.tts_markdown_enabled.setChecked(True)
+        self.statusBar().showMessage(
+            f"Markdown importado: {path.name}. O original foi preservado no editor.",
+            5000,
+        )
+
     def _build_tts_tab(self) -> QWidget:
         """Build the frequent text-to-speech workflow."""
         page = QWidget()
@@ -2664,6 +2699,20 @@ class JoeWindow(QMainWindow):
         self.tts_text.textChanged.connect(
             lambda: self._save_text_setting("tts_text", self.tts_text.toPlainText())
         )
+
+        self.tts_markdown_import_button = QPushButton("Importar Markdown…")
+        self.tts_markdown_import_button.clicked.connect(self._import_markdown_file)
+        self.tts_markdown_enabled = QCheckBox("Interpretar conteúdo como Markdown")
+        self.tts_markdown_enabled.setChecked(
+            self.app_settings.value("tts_markdown_enabled", False, type=bool)
+        )
+        self.tts_markdown_enabled.toggled.connect(
+            lambda checked: self.app_settings.setValue("tts_markdown_enabled", bool(checked))
+        )
+        markdown_row = QHBoxLayout()
+        markdown_row.addWidget(self.tts_markdown_import_button)
+        markdown_row.addWidget(self.tts_markdown_enabled)
+        markdown_row.addStretch(1)
 
         self.tts_generate_button = QPushButton("Gerar áudio WAV")
         self.tts_generate_button.setObjectName("primaryButton")
@@ -2717,6 +2766,7 @@ class JoeWindow(QMainWindow):
 
         layout.addWidget(title)
         layout.addWidget(description)
+        layout.addLayout(markdown_row)
         layout.addWidget(self.tts_text, 1)
         layout.addLayout(action_row)
         layout.addWidget(self.tts_info)
@@ -4075,7 +4125,20 @@ class JoeWindow(QMainWindow):
     def _save_tts_normalization_setting(self, checked: bool) -> None:
         self.app_settings.setValue("tts_normalization_enabled", bool(checked))
 
-    def _prepared_speech_text(self, original_text: str, language: str) -> str:
+    def _prepared_speech_text(
+        self,
+        original_text: str,
+        language: str,
+        *,
+        markdown: bool = False,
+    ) -> str:
+        if markdown:
+            original_text = markdown_to_speech(original_text)
+            if not original_text.strip():
+                raise ValueError(
+                    "O Markdown não contém texto narrável. Verifique os blocos de código "
+                    "ou o conteúdo do documento."
+                )
         return normalize_text_for_tts(
             original_text,
             language=language,
@@ -4093,7 +4156,9 @@ class JoeWindow(QMainWindow):
             return
         try:
             prepared = self._prepared_speech_text(
-                original, str(self.tts_language.currentData())
+                original,
+                str(self.tts_language.currentData()),
+                markdown=self.tts_markdown_enabled.isChecked(),
             )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Erro na normalização", str(exc))
@@ -5766,9 +5831,17 @@ class JoeWindow(QMainWindow):
             recognition_enabled = bool(
                 self.clipboard_recognize_generated_audio.isChecked()
             )
+            markdown_detected = looks_like_markdown(copied_text)
+            shortcut_source = (
+                markdown_to_speech(copied_text) if markdown_detected else copied_text
+            )
+            if not shortcut_source.strip():
+                raise ValueError(
+                    "O conteúdo copiado não contém texto narrável após a interpretação."
+                )
             if interactive_phrases:
                 display_phrases, chunks = prepare_shortcut_phrases(
-                    copied_text,
+                    shortcut_source,
                     max_chars=chunk_size,
                     language=language,
                     prepare_for_speech=lambda phrase: self._prepared_speech_text(
@@ -5776,7 +5849,7 @@ class JoeWindow(QMainWindow):
                     ),
                 )
             else:
-                speech_text = self._prepared_speech_text(copied_text, language)
+                speech_text = self._prepared_speech_text(shortcut_source, language)
                 display_phrases = []
                 chunks = split_text_into_chunks(
                     speech_text, max_chars=chunk_size
@@ -6108,7 +6181,11 @@ class JoeWindow(QMainWindow):
         language = str(self.tts_language.currentData())
         model_variant = str(self.tts_model_variant.currentData() or language)
         try:
-            speech_text = self._prepared_speech_text(text, language)
+            speech_text = self._prepared_speech_text(
+                text,
+                language,
+                markdown=self.tts_markdown_enabled.isChecked(),
+            )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "Erro na normalização", str(exc))
             return

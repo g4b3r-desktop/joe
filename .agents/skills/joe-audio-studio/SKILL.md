@@ -59,6 +59,7 @@ Key modules:
 - `src/joe/local_ipc.py`: private Unix-domain socket used to forward shortcut launches to the running Joe instance.
 - `src/joe/voice_favorites.py`: normalization and JSON persistence helpers for favorite voice paths and aliases.
 - `src/joe/text_normalization.py`: language-aware speech text preparation.
+- `src/joe/markdown_to_speech.py`: Markdown AST parsing and deterministic speech rendering.
 - `scripts/install-linux.sh` and `scripts/install-desktop.sh`: Linux dependencies, launcher, icon and Xfce shortcut setup.
 
 ## Required working method
