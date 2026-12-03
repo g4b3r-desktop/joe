@@ -87,7 +87,7 @@ Durante a geração, apresentar tempo decorrido. No modo remoto, o tempo total i
 - markdown_to_speech.py converte os tokens do parser em uma AST imutável e renderiza blocos de narração antes da normalização existente.
 - O texto original permanece no editor e é mantido em GenerationTask.text; speech_text recebe a versão renderizada e normalizada.
 - Títulos, parágrafos, listas, tarefas, citações, tabelas, links e texto alternativo de imagens têm tratamento específico. Blocos de código são anunciados e omitidos por padrão; HTML bruto e front matter não são pronunciados.
-- A prévia usa a mesma etapa de interpretação que a geração. O fluxo de clipboard permanece como texto simples.
+- A prévia usa a mesma etapa de interpretação que a geração. A janela do atalho Ctrl+Shift+Espaço detecta automaticamente estruturas Markdown comuns e as converte antes de dividir o texto em frases; textos sem marcação continuam no fluxo simples.
 
 ## Normalização de fala
 
