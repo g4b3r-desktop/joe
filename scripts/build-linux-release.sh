@@ -33,7 +33,7 @@ rm -rf "$BUILD_DIR/joe.dist" "$BUILD_DIR/joe.build"
   --include-package=huggingface_hub \
   --include-package=tokenizers \
   --include-package-data=joe \
-  --include-qt-plugins=platforms,multimedia,audio,iconengines,imageformats \
+  --include-qt-plugins=platforms,multimedia,iconengines,imageformats \
   --assume-yes-for-downloads \
   --output-dir="$BUILD_DIR" \
   --output-filename=joe \
