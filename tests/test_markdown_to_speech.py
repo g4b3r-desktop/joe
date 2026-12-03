@@ -1,3 +1,39 @@
+
+from joe.markdown_to_speech import looks_like_markdown
+
+
+def test_detects_common_markdown_structures():
+    samples = [
+        "# Título\\n\\nParágrafo.",
+        "- Primeiro item\\n- Segundo item",
+        "> Citação",
+        "[documentação](https://example.com)",
+        "| Nome | Valor |\\n|---|---|\\n| Joe | 1 |",
+        "```python\\nprint(1)```",
+        "Texto **importante**.",
+    ]
+    assert all(looks_like_markdown(sample) for sample in samples)
+
+
+def test_plain_text_is_not_misclassified_as_markdown():
+    samples = [
+        "Este é um texto comum sem formatação especial.",
+        "O processamento em tempo real é importante.",
+        "A relação custo-benefício precisa ser avaliada.",
+        "Olá! Como você está hoje?",
+    ]
+    assert not any(looks_like_markdown(sample) for sample in samples)
+
+
+def test_markdown_detection_rejects_non_string_input():
+    try:
+        looks_like_markdown(None)  # type: ignore[arg-type]
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("Era esperado TypeError")
+
+
 from joe.markdown_to_speech import (
     markdown_to_speech,
     parse_markdown_ast,

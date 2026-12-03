@@ -147,6 +147,43 @@ def _thaw(nodes: tuple[MarkdownNode, ...]) -> tuple[_MutableNode, ...]:
     ) for node in nodes)
 
 
+
+_MARKDOWN_BLOCK_PATTERN = re.compile(
+    r"(?m)^\\s*(?:"
+    r"#{1,6}\\s+|"
+    r">\\s?|"
+    r"(?:[-+*]|\\d+[.)])\\s+|"
+    r"`{3,}|~{3,}|"
+    r"(?:[-*_]\\s*){3,}$|"
+    r"\\|?\\s*:?-{3,}:?\\s*\\|"
+    r")"
+)
+_MARKDOWN_INLINE_PATTERN = re.compile(
+    r"!?\\[[^]\\n]+\\]\\([^ )]+(?:\\s+[^)]*)?\\)"
+    r"|(?<!\\w)(?:\\*\\*|__)[^\\n]+?(?:\\*\\*|__)"
+    r"|(?<!\\w)(?:\\*|_)[^\\s_][^\\n]*?[*_]"
+    r"|`[^`\\n]+`"
+)
+
+
+def looks_like_markdown(source: str) -> bool:
+    """Detecta construções Markdown comuns sem exigir extensão de arquivo.
+
+    A detecção é conservadora: texto corrido sem marcadores estruturais continua
+    sendo tratado como texto simples. Blocos e marcação inline reconhecíveis
+    ativam a conversão para fala.
+    """
+    if not isinstance(source, str):
+        raise TypeError("O conteúdo precisa ser uma string.")
+    text = source.strip().lstrip("\\ufeff")
+    if not text:
+        return False
+    return bool(
+        _MARKDOWN_BLOCK_PATTERN.search(text)
+        or _MARKDOWN_INLINE_PATTERN.search(text)
+    )
+
+
 def parse_markdown_ast(source: str) -> tuple[MarkdownNode, ...]:
     """Analisa Markdown e retorna uma AST imutável, sem executar HTML."""
     if not isinstance(source, str):

@@ -113,7 +113,7 @@ from joe.pocket_tts_models import (
     model_variants_for_language,
 )
 from joe.text_normalization import normalize_text_for_tts
-from joe.markdown_to_speech import markdown_to_speech
+from joe.markdown_to_speech import looks_like_markdown, markdown_to_speech
 from joe.pronunciation_rules import (
     load_pronunciation_rules,
     serialize_pronunciation_rules,
@@ -5831,9 +5831,17 @@ class JoeWindow(QMainWindow):
             recognition_enabled = bool(
                 self.clipboard_recognize_generated_audio.isChecked()
             )
+            markdown_detected = looks_like_markdown(copied_text)
+            shortcut_source = (
+                markdown_to_speech(copied_text) if markdown_detected else copied_text
+            )
+            if not shortcut_source.strip():
+                raise ValueError(
+                    "O conteúdo copiado não contém texto narrável após a interpretação."
+                )
             if interactive_phrases:
                 display_phrases, chunks = prepare_shortcut_phrases(
-                    copied_text,
+                    shortcut_source,
                     max_chars=chunk_size,
                     language=language,
                     prepare_for_speech=lambda phrase: self._prepared_speech_text(
@@ -5841,7 +5849,7 @@ class JoeWindow(QMainWindow):
                     ),
                 )
             else:
-                speech_text = self._prepared_speech_text(copied_text, language)
+                speech_text = self._prepared_speech_text(shortcut_source, language)
                 display_phrases = []
                 chunks = split_text_into_chunks(
                     speech_text, max_chars=chunk_size
