@@ -66,6 +66,7 @@ Snapshot de referência: branch `feature/joe-studio-improvements`, commit `e6ecd
 | `src/joe/local_ipc.py` | Servidor/cliente AF_UNIX para comandos locais da instância ativa |
 | `src/joe/voice_favorites.py` | Canonicalização de caminhos, leitura e serialização dos apelidos favoritos |
 | `src/joe/text_normalization.py` | Conversão de números, datas, horas, moeda, porcentagem, abreviações e siglas para fala |
+| `src/joe/markdown_to_speech.py` | Parser Markdown → AST imutável e renderizador de narração para títulos, listas, tabelas, links, imagens e código |
 | `scripts/install-linux.sh` | Ambiente virtual, PyTorch CPU/CUDA e instalação editável |
 | `scripts/install-desktop.sh` | `joe.desktop`, ícone, atalho Xfce e desinstalação segura dos itens gerenciados pelo Joe |
 
