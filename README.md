@@ -161,6 +161,14 @@ O atalho global usa pynput. Em sessões Linux X11 (como a sessão Xfce padrão d
 ### Salvamento automático de rascunhos e campos
 O Joe grava automaticamente, enquanto você digita ou altera os campos, os textos do Texto → Áudio, a transcrição e sua edição, os caminhos de arquivos, a pasta de saída, idioma, dispositivo, opções, URL e token do Colab e a última aba aberta. Esses dados são restaurados ao iniciar o aplicativo, mesmo que você não tenha gerado áudio ou iniciado uma transcrição. O token do Colab é armazenado nas configurações locais do usuário sem criptografia; proteja o arquivo de configuração e sua conta do sistema.
 
+### Importar Markdown para narração
+
+Na aba **Texto → Áudio**, clique em **Importar Markdown…** e escolha um arquivo .md, .markdown, .mdown ou .mkd. O Joe mantém o conteúdo Markdown original no editor e ativa **Interpretar conteúdo como Markdown** automaticamente. Também é possível colar ou digitar Markdown e marcar essa opção manualmente.
+
+O parser constrói uma AST estruturada antes da normalização de fala. Títulos, parágrafos, listas ordenadas e aninhadas, listas de tarefas, citações, tabelas, links e texto alternativo de imagens recebem tratamento próprio. Links são lidos pelo texto visível, sem pronunciar a URL. Metadados YAML iniciais, HTML bruto e linhas horizontais não são narrados. Blocos de código são anunciados e omitidos por padrão; a API do renderizador permite incluí-los explicitamente. A saída passa pelo normalizador existente, incluindo idioma, números, siglas, dicionário e regras personalizadas.
+
+Use **Configurações → Texto e pronúncia → Prévia do texto falado** para revisar o resultado antes de gerar o WAV. Desmarcar **Interpretar conteúdo como Markdown** restaura a leitura literal do texto digitado.
+
 ### Texto → Áudio
 1. Digite ou cole o texto. A caixa de texto mantém o conteúdo original.
 2. Use **⚙ Configurações** na aba Texto → Áudio para acessar as opções menos usadas. Elas ficam separadas da tela principal e são salvas automaticamente.

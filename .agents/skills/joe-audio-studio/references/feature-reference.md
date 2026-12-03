@@ -81,6 +81,14 @@ Durante a geração, apresentar tempo decorrido. No modo remoto, o tempo total i
 - Valide respostas e formatos do áudio. O resultado TTS esperado é um WAV com cabeçalho RIFF/WAVE.
 - Não invente garantia de disponibilidade, GPU ou duração da sessão do Colab.
 
+## Importação e narração Markdown
+
+- A aba Texto → Áudio oferece Importar Markdown… para arquivos UTF-8 e uma opção persistente Interpretar conteúdo como Markdown para texto digitado ou colado.
+- markdown_to_speech.py converte os tokens do parser em uma AST imutável e renderiza blocos de narração antes da normalização existente.
+- O texto original permanece no editor e é mantido em GenerationTask.text; speech_text recebe a versão renderizada e normalizada.
+- Títulos, parágrafos, listas, tarefas, citações, tabelas, links e texto alternativo de imagens têm tratamento específico. Blocos de código são anunciados e omitidos por padrão; HTML bruto e front matter não são pronunciados.
+- A prévia usa a mesma etapa de interpretação que a geração. O fluxo de clipboard permanece como texto simples.
+
 ## Normalização de fala
 
 O módulo `text_normalization.py` mantém uma cópia preparada do texto e contém regras dependentes do idioma para números, datas, horários, moeda, porcentagens, abreviações e siglas. O dicionário pessoal tem precedência sobre regras automáticas. Ao alterar normalização:
