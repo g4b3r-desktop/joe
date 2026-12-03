@@ -149,20 +149,20 @@ def _thaw(nodes: tuple[MarkdownNode, ...]) -> tuple[_MutableNode, ...]:
 
 
 _MARKDOWN_BLOCK_PATTERN = re.compile(
-    r"(?m)^\\s*(?:"
-    r"#{1,6}\\s+|"
-    r">\\s?|"
-    r"(?:[-+*]|\\d+[.)])\\s+|"
-    r"`{3,}|~{3,}|"
-    r"(?:[-*_]\\s*){3,}$|"
-    r"\\|?\\s*:?-{3,}:?\\s*\\|"
+    r"(?m)^\s*(?:"
+    r"#{1,6}\s+|"
+    r">\s?|"
+    r"(?:[-+*]|\d+[.)])\s+|"
+    r"\`{3,}|~{3,}|"
+    r"(?:[-*_]\s*){3,}$|"
+    r"\|?\s*:?-{3,}:?\s*\|"
     r")"
 )
 _MARKDOWN_INLINE_PATTERN = re.compile(
-    r"!?\\[[^]\\n]+\\]\\([^ )]+(?:\\s+[^)]*)?\\)"
-    r"|(?<!\\w)(?:\\*\\*|__)[^\\n]+?(?:\\*\\*|__)"
-    r"|(?<!\\w)(?:\\*|_)[^\\s_][^\\n]*?[*_]"
-    r"|`[^`\\n]+`"
+    r"!?\[[^\n\]]+\]\([^)]+\)"
+    r"|(?<!\w)(?:\*\*|__)[^\n]+?(?:\*\*|__)"
+    r"|(?<!\w)(?:\*|_)[^\s_][^\n]*?[*_]"
+    r"|\`[^\`\n]+\`"
 )
 
 
@@ -175,7 +175,7 @@ def looks_like_markdown(source: str) -> bool:
     """
     if not isinstance(source, str):
         raise TypeError("O conteúdo precisa ser uma string.")
-    text = source.strip().lstrip("\\ufeff")
+    text = source.strip().lstrip("\ufeff")
     if not text:
         return False
     return bool(
