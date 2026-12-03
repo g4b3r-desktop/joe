@@ -4,6 +4,7 @@ import html
 import re
 from dataclasses import dataclass, field
 from typing import Mapping
+from types import MappingProxyType
 
 from markdown_it import MarkdownIt
 
@@ -16,6 +17,10 @@ class MarkdownNode:
     text: str = ""
     attributes: Mapping[str, object] = field(default_factory=dict)
     children: tuple[MarkdownNode, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "attributes", MappingProxyType(dict(self.attributes)))
+        object.__setattr__(self, "children", tuple(self.children))
 
 
 @dataclass(slots=True)

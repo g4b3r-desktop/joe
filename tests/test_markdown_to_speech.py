@@ -125,3 +125,14 @@ def test_source_is_not_mutated_and_renderer_accepts_ast():
 
 def test_unordered_list_without_markers_reads_items_in_order():
     assert markdown_to_speech("- Alpha\n- Beta") == "Alpha.\n\nBeta."
+
+
+
+def test_ast_attributes_are_read_only():
+    node = parse_markdown_ast("# Título")[0]
+    try:
+        node.attributes["level"] = 3
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("Os atributos da AST devem ser imutáveis.")

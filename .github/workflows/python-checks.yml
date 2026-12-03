@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install lightweight test dependencies
-        run: python -m pip install pytest httpx numpy scipy soundfile "num2words>=0.5.14"
+        run: python -m pip install pytest httpx numpy scipy soundfile "num2words>=0.5.14" "markdown-it-py>=4.0,<5.0"
       - name: Compile Python sources
         run: python -m compileall -q src/joe colab/api_server.py
       - name: Validate Colab notebook JSON
