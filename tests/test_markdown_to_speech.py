@@ -4,12 +4,12 @@ from joe.markdown_to_speech import looks_like_markdown
 
 def test_detects_common_markdown_structures():
     samples = [
-        "# Título\\n\\nParágrafo.",
-        "- Primeiro item\\n- Segundo item",
+        "# Título\n\nParágrafo.",
+        "- Primeiro item\n- Segundo item",
         "> Citação",
         "[documentação](https://example.com)",
-        "| Nome | Valor |\\n|---|---|\\n| Joe | 1 |",
-        "```python\\nprint(1)```",
+        "| Nome | Valor |\n|---|---|\n| Joe | 1 |",
+        "```python\nprint(1)```",
         "Texto **importante**.",
     ]
     assert all(looks_like_markdown(sample) for sample in samples)

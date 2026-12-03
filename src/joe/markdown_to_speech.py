@@ -154,9 +154,11 @@ _MARKDOWN_BLOCK_PATTERN = re.compile(
     r">\s?|"
     r"(?:[-+*]|\d+[.)])\s+|"
     r"`{3,}|~{3,}|"
-    r"(?:[-*_]\s*){3,}$|"
-    r"\|?\s*:?-{3,}:?\s*\|"
+    r"(?:[-*_]\s*){3,}$"
     r")"
+)
+_MARKDOWN_TABLE_PATTERN = re.compile(
+    r"(?m)^\s*\|?.*\|.*\n\s*\|?\s*:?-{3,}:?\s*(?:\|.*)?$"
 )
 _MARKDOWN_INLINE_PATTERN = re.compile(
     r"!?\[[^\n\]]+\]\([^)]+\)"
@@ -180,6 +182,7 @@ def looks_like_markdown(source: str) -> bool:
         return False
     return bool(
         _MARKDOWN_BLOCK_PATTERN.search(text)
+        or _MARKDOWN_TABLE_PATTERN.search(text)
         or _MARKDOWN_INLINE_PATTERN.search(text)
     )
 
