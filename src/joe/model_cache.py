@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 
@@ -10,13 +11,27 @@ def get_project_root() -> Path:
     for parent in module_path.parents:
         if (parent / "pyproject.toml").is_file():
             return parent
-
     working_directory = Path.cwd()
     if (working_directory / "pyproject.toml").is_file():
         return working_directory
-
-    # In a source checkout this is the repository root (src/joe/model_cache.py).
     return module_path.parents[2]
+
+
+def is_packaged_application() -> bool:
+    """Return whether Joe is running from a frozen/compiled distribution."""
+    return (
+        os.environ.get("JOE_PACKAGED", "").strip().lower() in {"1", "true", "yes"}
+        or bool(getattr(sys, "frozen", False))
+        or "__compiled__" in globals()
+    )
+
+
+def default_model_cache_directory(*, home: Path | None = None) -> Path:
+    """Return the per-user Hugging Face cache used by packaged Joe builds."""
+    home = (home or Path.home()).expanduser()
+    xdg_cache_home = os.environ.get("XDG_CACHE_HOME", "").strip()
+    cache_home = Path(xdg_cache_home).expanduser() if xdg_cache_home else home / ".cache"
+    return cache_home / "joe-audio-studio" / "huggingface"
 
 
 def configure_model_cache(
@@ -24,27 +39,31 @@ def configure_model_cache(
     *,
     cache_directory: str | Path | None = None,
 ) -> Path:
-    """Configure Hugging Face/Pocket TTS caches.
+    """Configure Hugging Face/Pocket TTS caches before importing model libraries.
 
-    By default, use .models/huggingface inside the Joe checkout. A caller that
-    needs a stable external location may pass cache_directory explicitly.
+    Development checkouts retain .models/huggingface. Packaged builds use a
+    writable per-user XDG cache. JOE_MODEL_CACHE can override either default.
     """
     if project_root is not None and cache_directory is not None:
         raise ValueError("Informe project_root ou cache_directory, não ambos.")
     if cache_directory is not None:
         cache_root = Path(cache_directory).expanduser().resolve()
     else:
-        root = (
-            Path(project_root).expanduser().resolve()
-            if project_root
-            else get_project_root()
-        )
-        cache_root = root / ".models" / "huggingface"
+        override = os.environ.get("JOE_MODEL_CACHE", "").strip()
+        if override:
+            cache_root = Path(override).expanduser().resolve()
+        elif is_packaged_application() and project_root is None:
+            cache_root = default_model_cache_directory().resolve()
+        else:
+            root = (
+                Path(project_root).expanduser().resolve()
+                if project_root is not None
+                else get_project_root()
+            )
+            cache_root = root / ".models" / "huggingface"
+
     hub_cache = cache_root / "hub"
     hub_cache.mkdir(parents=True, exist_ok=True)
-
-    # Set these before importing huggingface_hub / Pocket TTS. Explicitly use
-    # the project directory so an existing global HF_HOME cannot redirect downloads.
     os.environ["HF_HOME"] = str(cache_root)
     os.environ["HF_HUB_CACHE"] = str(hub_cache)
     os.environ["HUGGINGFACE_HUB_CACHE"] = str(hub_cache)

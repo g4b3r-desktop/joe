@@ -52,8 +52,11 @@ def default_model_search_roots(
         hf_path = Path(hf_home).expanduser()
         candidates.extend((hf_path / "hub", hf_path))
 
+    xdg_cache_home = os.environ.get("XDG_CACHE_HOME", "").strip()
+    cache_home = Path(xdg_cache_home).expanduser() if xdg_cache_home else home / ".cache"
     candidates.extend(
         (
+            cache_home / "joe-audio-studio" / "huggingface" / "hub",
             home / ".cache" / "huggingface" / "hub",
             project_root / ".models" / "huggingface" / "hub",
         )
