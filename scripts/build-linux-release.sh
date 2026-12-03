@@ -8,6 +8,10 @@ VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/joe/__init__.py | head -n
 [[ -n "$VERSION" ]] || { echo "Não foi possível detectar a versão do Joe." >&2; exit 1; }
 ARCH="$(dpkg --print-architecture)"
 [[ "$ARCH" == "amd64" ]] || { echo "Build suportado inicialmente apenas em amd64 (detectado: $ARCH)." >&2; exit 2; }
+command -v appimagetool >/dev/null 2>&1 || {
+  echo "appimagetool é obrigatório para gerar os dois formatos (DEB e AppImage)." >&2
+  exit 3
+}
 
 BUILD_DIR="${BUILD_DIR:-$ROOT_DIR/build/linux}"
 DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist/linux}"
@@ -29,7 +33,7 @@ rm -rf "$BUILD_DIR/joe.dist" "$BUILD_DIR/joe.build"
   --include-package=huggingface_hub \
   --include-package=tokenizers \
   --include-package-data=joe \
-  --include-qt-plugins=platforms,styles,multimedia,audio,iconengines,imageformats \
+  --include-qt-plugins=platforms,multimedia,audio,iconengines,imageformats \
   --assume-yes-for-downloads \
   --output-dir="$BUILD_DIR" \
   --output-filename=joe \
@@ -92,11 +96,16 @@ Maintainer: Joe Audio Studio contributors
 Description: Estúdio local de texto para áudio e transcrição
  Aplicativo desktop local com síntese de voz e transcrição.
 CONTROL
-dpkg-deb --root-owner-group --build "$DEB_ROOT" "$DIST_DIR/joe-audio-studio_${VERSION}_amd64.deb"
 
-if command -v appimagetool >/dev/null 2>&1; then
-  ARCH=x86_64 appimagetool "$APPDIR" "$DIST_DIR/joe-audio-studio-${VERSION}-x86_64.AppImage"
-else
-  echo "appimagetool não encontrado; DEB criado, AppImage ignorado." >&2
-fi
+DEB_PATH="$DIST_DIR/joe-audio-studio_${VERSION}_amd64.deb"
+APPIMAGE_PATH="$DIST_DIR/joe-audio-studio-${VERSION}-x86_64.AppImage"
+rm -f "$DEB_PATH" "$APPIMAGE_PATH"
+dpkg-deb --root-owner-group --build "$DEB_ROOT" "$DEB_PATH"
+APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 appimagetool "$APPDIR" "$APPIMAGE_PATH"
+
+# Fail the build if either deliverable is missing or empty.
+test -s "$DEB_PATH"
+test -s "$APPIMAGE_PATH"
+dpkg-deb --info "$DEB_PATH" >/dev/null
+file "$APPIMAGE_PATH"
 echo "Pacotes criados em: $DIST_DIR"

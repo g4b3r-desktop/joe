@@ -12,6 +12,8 @@ x86_64 (amd64), com Ubuntu 22.04 como baseline de build.
 
 O build usa Nuitka em modo **standalone**. O modo onefile foi evitado porque
 extrai arquivos temporários a cada execução e pode aumentar o tempo de abertura.
+O script exige `appimagetool`; não considera o build completo caso apenas o
+DEB seja criado.
 
 ## Requisitos
 
@@ -24,7 +26,7 @@ appimagetool e bibliotecas de runtime Qt/X11/áudio.
 sudo apt-get update
 sudo apt-get install -y build-essential patchelf dpkg-dev libegl1 libgl1 \
   libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libasound2 libpulse0 libsndfile1
-# Disponibilize appimagetool no PATH para também gerar o AppImage.
+# Baixe o appimagetool x86_64 e disponibilize-o no PATH.
 bash scripts/build-linux-release.sh
 ```
 
@@ -51,6 +53,8 @@ reaproveitar downloads já existentes.
 - Build padrão usa PyTorch CPU e não instala driver NVIDIA.
 - O primeiro uso de um modelo pode baixar pesos. O pacote pode ser grande por
   causa do PyTorch e do Qt.
+- A validação automatizada verifica o conteúdo do DEB e a extração do AppImage.
+  Ela não substitui a instalação e execução em máquinas virtuais limpas.
 - A lista real de bibliotecas compartilhadas deve ser validada em instalações
   limpas; a criação do pacote, sozinha, não prova compatibilidade universal.
 - Nuitka não garante uma abertura significativamente mais rápida. Meça
@@ -61,7 +65,8 @@ reaproveitar downloads já existentes.
 
 1. Executar a suíte completa de testes.
 2. Gerar DEB e AppImage em Ubuntu 22.04 x86_64.
-3. Instalar o DEB em VM limpa e iniciar pelo menu e terminal.
-4. Executar o AppImage em VM sem Python de desenvolvimento.
-5. Testar reprodução, TTS CPU, download/cache do modelo e transcrição.
-6. Comparar tempo de abertura com a execução Python atual.
+3. Confirmar a estrutura do DEB e extrair o AppImage em CI.
+4. Instalar o DEB em VM limpa e iniciar pelo menu e terminal.
+5. Executar o AppImage em VM sem Python de desenvolvimento.
+6. Testar reprodução, TTS CPU, download/cache do modelo e transcrição.
+7. Comparar tempo de abertura com a execução Python atual.
